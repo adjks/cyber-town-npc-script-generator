@@ -1,66 +1,66 @@
-# NPC Memory Phase 1 Design
+# NPC 记忆管理 Phase 1 设计
 
-## Goal
+## 目标
 
-Add hard NPC knowledge boundaries and compact per-scene working memory without changing the existing `POST /chat` request or response contract.
+在不改变既有 `POST /chat` 请求或响应契约的前提下，为 NPC 增加硬性知识边界和紧凑的场景工作记忆。
 
-## Scope
+## 范围
 
-Phase 1 delivers four capabilities:
+Phase 1 交付四项能力：
 
-1. Every vectorized memory has explicit `world_id`, `npc_id`, `visibility_scope`, `epistemic_status`, `confidence`, and `lifecycle_status` metadata.
-2. Vector retrieval constrains the Qdrant query with those fields before semantic search returns results.
-3. Each NPC has one compact Scene Blackboard scoped to its world, holding the current dialogue topic, immediate goal, intention, emotions, recent actions, and unresolved questions.
-4. Chat audit data reports the retrieved-memory IDs, the memory scopes used, Blackboard presence, and knowledge-boundary result.
+1. 每条向量化记忆都带有明确的 `world_id`、`npc_id`、`visibility_scope`、`epistemic_status`、`confidence` 和 `lifecycle_status` 元数据。
+2. 向量检索在语义搜索前，使用上述字段构造 Qdrant 硬过滤条件。
+3. 每个 NPC 在每个世界中拥有一个紧凑的 Scene Blackboard，保存当前话题、即时目标、当前意图、情绪、最近动作和未解决问题。
+4. 聊天审计数据记录被召回的记忆 ID、所用可见范围、Blackboard 是否可用以及知识边界检查结果。
 
-## Compatibility
+## 兼容性
 
-`world_id` defaults to the current `player_id`. This preserves the existing one-player-per-world behavior and gives later multiplayer work a stable extension point. Existing `EvidenceBundle` fields remain in place; the memory records within `long_memory` gain metadata fields only.
+`world_id` 默认等于当前 `player_id`。这保留现有“一位玩家对应一个世界”的存档行为，也为后续多人共享城镇提供稳定扩展点。既有 `EvidenceBundle` 字段保持不变；其 `long_memory` 内的记录只增加元数据字段。
 
-The existing `long_term_memories` SQLite table remains untouched in this phase. New turns continue to write the compatibility record, while their vector payloads receive the new metadata.
+本阶段不修改既有 `long_term_memories` SQLite 表。新对话仍写入兼容的长期记忆记录，但对应的向量 payload 使用新的元数据。
 
-## Data Model
+## 数据模型
 
-Add `scene_blackboards` to SQLite with `(world_id, npc_id)` as its primary key. The persisted state is JSON-safe and bounded:
+新增 SQLite 表 `scene_blackboards`，以 `(world_id, npc_id)` 为主键。持久化状态必须可 JSON 序列化且受长度约束：
 
-- `current_topic`, `immediate_goal`, `current_intention`: nullable strings.
-- `emotions`: object of emotion labels to values in `[0, 1]`.
-- `recent_actions`: at most five strings.
-- `unresolved_questions`: at most three strings.
-- `updated_at`: UTC timestamp.
+- `current_topic`、`immediate_goal`、`current_intention`：可空字符串。
+- `emotions`：情绪标签到 `[0, 1]` 数值的对象。
+- `recent_actions`：最多五条字符串。
+- `unresolved_questions`：最多三条字符串。
+- `updated_at`：UTC 时间戳。
 
-Add an internal `SceneBlackboard` Pydantic model and a `MemoryVisibility` model. Supported Phase 1 scopes are `private_memory` and `public_knowledge`; supported epistemic states are `observed`, `experienced`, `heard`, `inferred`, and `verified`.
+新增内部 Pydantic 模型 `SceneBlackboard` 与 `MemoryVisibility`。Phase 1 支持 `private_memory` 与 `public_knowledge` 两种范围；支持 `observed`、`experienced`、`heard`、`inferred`、`verified` 五种认知状态。
 
-## Read Path
+## 读取链路
 
-1. The dialogue pipeline derives `world_id = player_id`.
-2. It reads the current Blackboard before evidence retrieval.
-3. The retriever calls vector search with `world_id`, `npc_id`, and allowed scopes (`private_memory`, `public_knowledge`).
-4. Qdrant constructs a `must` filter for world, NPC, active lifecycle state, and the allowed scopes. It never fetches another NPC's private memory and filters it later in Python.
-5. The pipeline passes the Blackboard to the LLM prompt alongside existing evidence.
-6. The response audit records the hard-filter context and the retrieved IDs.
+1. 对话流水线计算 `world_id = player_id`。
+2. 在检索证据前读取当前 Blackboard。
+3. 检索器以 `world_id`、`npc_id` 和允许范围（`private_memory`、`public_knowledge`）调用向量检索。
+4. Qdrant 查询必须包含世界、NPC、活跃生命周期和允许可见范围的 `must` 过滤；不得先召回其他 NPC 的私有记忆，再在 Python 中删除。
+5. 流水线将 Blackboard 与既有证据一起传入 LLM 提示词。
+6. 响应审计记录硬过滤上下文和被召回的 ID。
 
-## Write Path
+## 写入链路
 
-1. Existing dialogue events and compatibility long-memory records are stored unchanged.
-2. The vector upsert uses `world_id=player_id`, `visibility_scope=private_memory`, `epistemic_status=experienced`, `confidence=0.6`, and `lifecycle_status=active`.
-3. After the NPC reply, the Blackboard is updated deterministically: the user message becomes the topic, the NPC reply is appended to recent actions, and its emotion becomes the active emotion. This phase deliberately does not infer secrets or objectives with an LLM.
+1. 保持既有对话事件和兼容长期记忆写入逻辑。
+2. 向量写入使用 `world_id=player_id`、`visibility_scope=private_memory`、`epistemic_status=experienced`、`confidence=0.6`、`lifecycle_status=active`。
+3. NPC 回复后，以确定性规则更新 Blackboard：玩家消息成为当前话题，NPC 回复加入最近动作，回复情绪成为当前情绪。本阶段不使用 LLM 推断秘密或目标。
 
-## Error Handling
+## 错误处理
 
-If Blackboard storage fails, the chat response continues without a Blackboard and logs `scene_blackboard_error` in its audit. If vector retrieval fails, the existing retriever behavior remains: return no long memories and record the retrieval error. Neither failure may relax visibility filtering.
+若 Blackboard 存储失败，对话仍可完成，且在审计中写入 `scene_blackboard_error`。若向量检索失败，沿用既有行为：返回空的长期记忆并记录检索错误。任何失败都不得放宽可见范围过滤。
 
-## Tests
+## 测试
 
-- Qdrant filter includes `world_id`, `npc_id`, active lifecycle, and allowed scopes.
-- A private memory for one NPC cannot be returned by another NPC's search.
-- Upsert payload supplies Phase 1 metadata and defaults `world_id` to `player_id` through the pipeline.
-- Blackboard round-trips through SQLite, enforces list bounds, and is scoped by world and NPC.
-- Pipeline supplies Blackboard to the agent runtime and emits knowledge-boundary audit fields while preserving the existing `ChatResponse` fields.
+- Qdrant 过滤条件包含 `world_id`、`npc_id`、活跃生命周期和允许范围。
+- 一个 NPC 的私有记忆不能被另一个 NPC 检索。
+- 写入 payload 含有 Phase 1 元数据；流水线默认使用 `player_id` 作为 `world_id`。
+- Blackboard 可经 SQLite 往返读取、限制列表长度，并按世界和 NPC 隔离。
+- 流水线向 Agent Runtime 传入 Blackboard，并输出知识边界审计字段，同时保持既有 `ChatResponse` 字段。
 
-## Out of Scope
+## 不在本阶段范围内
 
-- World event / observation / Atom tables.
-- Automatic extraction, conflict merging, and memory summarization.
-- NPC belief graph, disclosure policy, or relationship-vector migration.
-- API endpoints for Blackboard inspection.
+- World Event、Observation、Atom 表。
+- 自动提取、冲突合并和记忆摘要。
+- NPC 信念图、披露策略及关系向量迁移。
+- Blackboard 检查 API。
