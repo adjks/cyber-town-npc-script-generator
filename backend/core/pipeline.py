@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from backend.memory.models import SceneBlackboard
 from backend.models import ChatResponse, EvidenceBundle, RelationshipState
 from backend.runtime.emotion_engine import post_infer, pre_hint
 from backend.runtime.filters import precheck_guardrails
@@ -30,6 +31,14 @@ class DialoguePipeline:
         self.audit_logger = audit_logger
 
     def chat(self, npc_id: str, player_id: str, message: str) -> ChatResponse:
+        world_id = player_id
+        scene_blackboard_error = None
+        try:
+            scene_blackboard = self.memory_store.get_scene_blackboard(world_id, npc_id)
+        except Exception as exc:
+            scene_blackboard = None
+            scene_blackboard_error = str(exc)
+
         npc_model = self.registry.get_npc(npc_id)
         npc = npc_model.model_dump()
         route = route_message(message, _registry_value(self.registry, "slot_rules"))
@@ -56,6 +65,7 @@ class DialoguePipeline:
                 route=route,
                 memory_store=self.memory_store,
                 vector_store=self.vector_store,
+                world_id=world_id,
             )
             hint = pre_hint(
                 message=message,
@@ -79,6 +89,9 @@ class DialoguePipeline:
                     evidence=evidence_result["evidence"],
                     emotion_hint=hint,
                     relationship=relationship,
+                    scene_blackboard=(
+                        scene_blackboard.model_dump() if scene_blackboard else None
+                    ),
                 )
                 reply = generated["reply"]
                 emotion = post_infer(reply, generated["emotion"], npc)["emotion"]
@@ -93,10 +106,44 @@ class DialoguePipeline:
         memory_id = self.memory_store.add_long_memory(
             player_id, npc_id, memory_text, emotion
         )
-        self.vector_store.upsert_memory(memory_id, player_id, npc_id, memory_text)
+        self.vector_store.upsert_memory(
+            memory_id,
+            player_id,
+            npc_id,
+            memory_text,
+            world_id=world_id,
+            visibility_scope="private_memory",
+            epistemic_status="experienced",
+            confidence=0.6,
+        )
         relationship_state = self.relationship_manager.update(
             player_id, npc_id, message, emotion, denied
         )
+        next_scene_blackboard = SceneBlackboard(
+            current_topic=message,
+            emotions={emotion: 1.0},
+            recent_actions=(scene_blackboard.recent_actions if scene_blackboard else [])
+            + [reply],
+            unresolved_questions=(
+                scene_blackboard.unresolved_questions if scene_blackboard else []
+            ),
+        )
+        try:
+            self.memory_store.save_scene_blackboard(
+                world_id, npc_id, next_scene_blackboard
+            )
+        except Exception as exc:
+            scene_blackboard_error = _combine_errors(scene_blackboard_error, str(exc))
+
+        knowledge_boundary = evidence_result["audit"].get("knowledge_boundary")
+        if denied:
+            knowledge_boundary = {
+                "enforced": True,
+                "world_id": world_id,
+                "npc_id": npc_id,
+                "allowed_scopes": ["private_memory", "public_knowledge"],
+                "retrieved_memory_ids": [],
+            }
 
         response = ChatResponse(
             npc_id=npc_id,
@@ -111,8 +158,11 @@ class DialoguePipeline:
                 "filter_reason": guard["reason"],
                 "retrieval_insufficient": evidence_result["flags"]["insufficient"],
                 "retrieval": evidence_result["audit"],
+                "knowledge_boundary": knowledge_boundary,
             },
         )
+        if scene_blackboard_error is not None:
+            response.audit["scene_blackboard_error"] = scene_blackboard_error
         if self.dialogue_logger:
             self.dialogue_logger.log(player_id, npc_id, message, reply, emotion)
         if self.audit_logger:
@@ -133,3 +183,7 @@ def _registry_value(registry: Any, name: str) -> Any:
     if callable(value):
         return value()
     return value
+
+
+def _combine_errors(existing: str | None, error: str) -> str:
+    return error if existing is None else f"{existing}; {error}"

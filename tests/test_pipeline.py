@@ -59,6 +59,10 @@ class FakeMemory:
     def __init__(self):
         self.dialogue = []
         self.long_memories = []
+        self.scene_blackboards = []
+        self.scene_blackboard = None
+        self.scene_blackboard_read_error = None
+        self.scene_blackboard_write_error = None
 
     def append_dialogue(self, *args):
         self.dialogue.append(args)
@@ -70,6 +74,16 @@ class FakeMemory:
     def get_short_memory(self, player_id, npc_id):
         return [{"speaker": "player", "text": "previous hello", "emotion": "neutral"}]
 
+    def get_scene_blackboard(self, world_id, npc_id):
+        if self.scene_blackboard_read_error:
+            raise self.scene_blackboard_read_error
+        return self.scene_blackboard
+
+    def save_scene_blackboard(self, world_id, npc_id, board):
+        if self.scene_blackboard_write_error:
+            raise self.scene_blackboard_write_error
+        self.scene_blackboards.append((world_id, npc_id, board))
+
 
 class FakeVector:
     def __init__(self):
@@ -78,8 +92,8 @@ class FakeVector:
     def search(self, *args, **kwargs):
         return []
 
-    def upsert_memory(self, *args):
-        self.upserts.append(args)
+    def upsert_memory(self, *args, **kwargs):
+        self.upserts.append((args, kwargs))
 
 
 class FakeRelationship:
@@ -163,9 +177,35 @@ def test_pipeline_returns_chat_response_and_persists_turn():
     assert response.relationship.score == 1
     assert response.evidence.short_memory[0]["text"] == "previous hello"
     assert len(memory.dialogue) == 2
-    assert vector.upserts[0][0] == "m1"
+    assert vector.upserts[0][0][0] == "m1"
     assert relationship.updates[0] == ("P1", "SV002", "hello", "friendly", False)
     assert agent.calls[0]["relationship"]["score"] == 0
+
+
+def test_pipeline_maintains_scoped_working_memory_and_boundary_audit():
+    pipeline, memory, vector, _, agent = build_pipeline()
+
+    response = pipeline.chat("SV002", "P1", "hello")
+
+    assert agent.calls[0]["scene_blackboard"] is None
+    world_id, npc_id, board = memory.scene_blackboards[0]
+    assert (world_id, npc_id) == ("P1", "SV002")
+    assert board.current_topic == "hello"
+    assert board.recent_actions == ["Hey there."]
+    assert board.emotions == {"friendly": 1.0}
+    assert response.audit["knowledge_boundary"] == {
+        "enforced": True,
+        "world_id": "P1",
+        "npc_id": "SV002",
+        "allowed_scopes": ["private_memory", "public_knowledge"],
+        "retrieved_memory_ids": [],
+    }
+    assert vector.upserts[0][1] == {
+        "world_id": "P1",
+        "visibility_scope": "private_memory",
+        "epistemic_status": "experienced",
+        "confidence": 0.6,
+    }
 
 
 def test_pipeline_refuses_guardrail_and_skips_agent():
@@ -181,6 +221,31 @@ def test_pipeline_refuses_guardrail_and_skips_agent():
     assert agent.calls == []
     assert len(memory.dialogue) == 2
     assert len(vector.upserts) == 1
+    assert response.audit["knowledge_boundary"]["enforced"] is True
+
+
+def test_pipeline_continues_when_scene_blackboard_read_fails():
+    pipeline, memory, _, _, agent = build_pipeline()
+    memory.scene_blackboard_read_error = RuntimeError("blackboard read unavailable")
+
+    response = pipeline.chat("SV002", "P1", "hello")
+
+    assert response.reply == "Hey there."
+    assert agent.calls[0]["scene_blackboard"] is None
+    assert response.audit["scene_blackboard_error"] == "blackboard read unavailable"
+
+
+def test_pipeline_continues_when_scene_blackboard_write_fails():
+    pipeline, memory, _, _, _ = build_pipeline()
+
+    def fail_save(*args):
+        raise RuntimeError("blackboard write unavailable")
+
+    memory.save_scene_blackboard = fail_save
+    response = pipeline.chat("SV002", "P1", "hello")
+
+    assert response.reply == "Hey there."
+    assert response.audit["scene_blackboard_error"] == "blackboard write unavailable"
 
 
 def test_pipeline_writes_optional_logs():
