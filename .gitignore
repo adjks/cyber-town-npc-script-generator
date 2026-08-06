@@ -189,6 +189,7 @@ cython_debug/
 # .vscode/
 
 # Cyber Town local runtime state
+.worktrees/
 backend/.vscode/
 backend/storage/
 frontend/godot/.godot/
