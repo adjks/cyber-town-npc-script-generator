@@ -146,13 +146,9 @@ def retrieve_evidence(
     try:
         search_memories = vector_store.search_memories
     except AttributeError:
-        try:
-            long_memory = _copy_evidence_rows(
-                vector_store.search(player_id, npc_id, message, limit=5)
-            )
-        except Exception as exc:
-            long_memory = []
-            audit["long_memory_error"] = str(exc)
+        long_memory = _copy_evidence_rows(
+            vector_store.search(player_id, npc_id, message, limit=5)
+        )
     else:
         long_memory = _copy_evidence_rows(
             search_memories(

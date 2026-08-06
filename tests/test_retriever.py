@@ -1,6 +1,8 @@
 from pathlib import Path
 import sys
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.runtime.retriever import retrieve_evidence
@@ -222,7 +224,7 @@ def test_retriever_marks_non_generative_slot_sufficient_with_only_long_memory():
     assert len(result["evidence"]["long_memory"]) == 1
 
 
-def test_retriever_captures_memory_and_vector_errors_in_audit():
+def test_retriever_captures_short_memory_errors_in_audit():
     result = retrieve_evidence(
         message="music",
         player_id="P1",
@@ -230,14 +232,26 @@ def test_retriever_captures_memory_and_vector_errors_in_audit():
         public_lore=[],
         route={"slot": "festival_info", "must": None, "forbid": None},
         memory_store=FakeMemoryStore(error=RuntimeError("short down")),
-        vector_store=FakeVectorStore(error=RuntimeError("vector down")),
+        vector_store=FakeVectorStore(records=[]),
     )
 
     assert result["evidence"]["short_memory"] == []
     assert result["evidence"]["long_memory"] == []
     assert "short down" in result["audit"]["short_memory_error"]
-    assert "vector down" in result["audit"]["long_memory_error"]
     assert result["flags"]["insufficient"] is True
+
+
+def test_retriever_propagates_legacy_vector_search_errors():
+    with pytest.raises(RuntimeError, match="vector down"):
+        retrieve_evidence(
+            message="music",
+            player_id="P1",
+            npc_id="SV002",
+            public_lore=[],
+            route={"slot": "festival_info", "must": None, "forbid": None},
+            memory_store=FakeMemoryStore(records=[]),
+            vector_store=FakeVectorStore(error=RuntimeError("vector down")),
+        )
 
 
 def test_retriever_keeps_long_memory_when_short_memory_backend_fails():
