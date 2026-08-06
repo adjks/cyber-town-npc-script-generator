@@ -21,6 +21,18 @@ def test_vector_store_filters_by_player_and_npc(tmp_path: Path):
         results = store.search("P1", "SV001", "music", limit=5)
 
         assert [item["memory_id"] for item in results] == ["m1"]
+        assert results[0] == {
+            "memory_id": "m1",
+            "player_id": "P1",
+            "npc_id": "SV001",
+            "world_id": "P1",
+            "visibility_scope": "private_memory",
+            "epistemic_status": "experienced",
+            "confidence": 0.6,
+            "lifecycle_status": "active",
+            "text": "Player likes music.",
+            "score": pytest.approx(results[0]["score"]),
+        }
     finally:
         store.close()
 
@@ -78,5 +90,35 @@ def test_vector_store_returns_empty_results_for_punctuation_only_query(tmp_path:
         )
 
         assert store.search("P1", "SV001", " ... !!! ", limit=5) == []
+    finally:
+        store.close()
+
+
+def test_vector_store_prevents_private_memories_from_crossing_npc_boundary(
+    tmp_path: Path,
+):
+    store = VectorMemoryStore(
+        qdrant_path=tmp_path / "qdrant",
+        collection_name="test_memories",
+        embedding_provider=HashEmbeddingProvider(size=32),
+    )
+
+    try:
+        store.upsert_memory(
+            "m1",
+            "P1",
+            "SV001",
+            "Player shared a private secret.",
+            world_id="world-a",
+        )
+
+        results = store.search_memories(
+            world_id="world-a",
+            npc_id="SV002",
+            query="secret",
+            allowed_scopes={"private_memory", "public_knowledge"},
+        )
+
+        assert results == []
     finally:
         store.close()

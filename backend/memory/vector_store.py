@@ -55,7 +55,14 @@ class VectorMemoryStore:
         player_id: str,
         npc_id: str,
         text: str,
+        *,
+        world_id: str | None = None,
+        visibility_scope: str = "private_memory",
+        epistemic_status: str = "experienced",
+        confidence: float = 0.6,
+        lifecycle_status: str = "active",
     ) -> None:
+        resolved_world_id = player_id if world_id is None else world_id
         self.client.upsert(
             collection_name=self.collection_name,
             points=[
@@ -66,6 +73,11 @@ class VectorMemoryStore:
                         "memory_id": memory_id,
                         "player_id": player_id,
                         "npc_id": npc_id,
+                        "world_id": resolved_world_id,
+                        "visibility_scope": visibility_scope,
+                        "epistemic_status": epistemic_status,
+                        "confidence": confidence,
+                        "lifecycle_status": lifecycle_status,
                         "text": text,
                     },
                 )
@@ -80,18 +92,42 @@ class VectorMemoryStore:
         query: str,
         limit: int = 5,
     ) -> list[dict[str, Any]]:
+        return self.search_memories(
+            world_id=player_id,
+            npc_id=npc_id,
+            query=query,
+            allowed_scopes={"private_memory", "public_knowledge"},
+            limit=limit,
+        )
+
+    def search_memories(
+        self,
+        world_id: str,
+        npc_id: str,
+        query: str,
+        allowed_scopes: set[str],
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
         if not self._has_searchable_content(query):
             return []
 
         query_filter = models.Filter(
             must=[
                 models.FieldCondition(
-                    key="player_id",
-                    match=models.MatchValue(value=player_id),
+                    key="world_id",
+                    match=models.MatchValue(value=world_id),
                 ),
                 models.FieldCondition(
                     key="npc_id",
                     match=models.MatchValue(value=npc_id),
+                ),
+                models.FieldCondition(
+                    key="lifecycle_status",
+                    match=models.MatchValue(value="active"),
+                ),
+                models.FieldCondition(
+                    key="visibility_scope",
+                    match=models.MatchAny(any=list(allowed_scopes)),
                 ),
             ]
         )
