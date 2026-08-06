@@ -1,3 +1,5 @@
+from math import isfinite
+
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -18,3 +20,10 @@ class SceneBlackboard(BaseModel):
     @classmethod
     def limit_unresolved_questions(cls, value: list[str]) -> list[str]:
         return value[-3:]
+
+    @field_validator("emotions")
+    @classmethod
+    def require_finite_emotions(cls, value: dict[str, float]) -> dict[str, float]:
+        if not all(isfinite(emotion) for emotion in value.values()):
+            raise ValueError("emotion values must be finite")
+        return value

@@ -1,5 +1,10 @@
 from pathlib import Path
+import json
+import sqlite3
 import sys
+
+import pytest
+from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -63,3 +68,32 @@ def test_scene_blackboard_is_scoped_and_bounded(tmp_path: Path):
     assert loaded.recent_actions == ["2", "3", "4", "5", "6"]
     assert loaded.unresolved_questions == ["2", "3", "4"]
     assert store.get_scene_blackboard("world-b", "SV001") is None
+
+
+def test_scene_blackboard_save_bounds_mutated_lists(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    board = SceneBlackboard()
+    board.recent_actions.extend(str(index) for index in range(7))
+    board.unresolved_questions.extend(str(index) for index in range(5))
+
+    store.save_scene_blackboard("world-a", "SV001", board)
+
+    loaded = store.get_scene_blackboard("world-a", "SV001")
+
+    assert loaded is not None
+    assert loaded.recent_actions == ["2", "3", "4", "5", "6"]
+    assert loaded.unresolved_questions == ["2", "3", "4"]
+    with sqlite3.connect(store.sqlite_path) as connection:
+        row = connection.execute(
+            "SELECT state_json FROM scene_blackboards WHERE world_id = ? AND npc_id = ?",
+            ("world-a", "SV001"),
+        ).fetchone()
+    assert row is not None
+    assert json.loads(row[0])["recent_actions"] == ["2", "3", "4", "5", "6"]
+    assert json.loads(row[0])["unresolved_questions"] == ["2", "3", "4"]
+
+
+@pytest.mark.parametrize("emotion", [float("nan"), float("inf")])
+def test_scene_blackboard_rejects_non_finite_emotions(emotion: float):
+    with pytest.raises(ValidationError):
+        SceneBlackboard(emotions={"anger": emotion})

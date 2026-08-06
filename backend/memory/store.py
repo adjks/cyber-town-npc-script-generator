@@ -151,6 +151,7 @@ class MemoryStore:
     def save_scene_blackboard(
         self, world_id: str, npc_id: str, board: SceneBlackboard
     ) -> None:
+        normalized_board = SceneBlackboard.model_validate(board.model_dump())
         with self._connect() as connection:
             connection.execute(
                 """
@@ -161,7 +162,7 @@ class MemoryStore:
                     state_json = excluded.state_json,
                     updated_at = CURRENT_TIMESTAMP
                 """,
-                (world_id, npc_id, board.model_dump_json()),
+                (world_id, npc_id, normalized_board.model_dump_json()),
             )
 
     def get_scene_blackboard(
