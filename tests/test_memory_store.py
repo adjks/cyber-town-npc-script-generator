@@ -4,6 +4,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.memory.store import MemoryStore
+from backend.memory.models import SceneBlackboard
 
 
 def test_short_memory_is_scoped_by_player_and_npc(tmp_path: Path):
@@ -42,3 +43,23 @@ def test_long_memories_are_listed_newest_first_for_rapid_inserts(tmp_path: Path)
         second_id,
         first_id,
     ]
+
+
+def test_scene_blackboard_is_scoped_and_bounded(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    board = SceneBlackboard(
+        current_topic="rumor",
+        emotions={"anger": 0.7},
+        recent_actions=[str(index) for index in range(7)],
+        unresolved_questions=[str(index) for index in range(5)],
+    )
+
+    store.save_scene_blackboard("world-a", "SV001", board)
+
+    loaded = store.get_scene_blackboard("world-a", "SV001")
+
+    assert loaded is not None
+    assert loaded.current_topic == "rumor"
+    assert loaded.recent_actions == ["2", "3", "4", "5", "6"]
+    assert loaded.unresolved_questions == ["2", "3", "4"]
+    assert store.get_scene_blackboard("world-b", "SV001") is None

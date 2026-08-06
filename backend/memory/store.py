@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from backend.memory.models import SceneBlackboard
 from backend.memory.schema import SCHEMA_SQL
 
 
@@ -146,3 +147,37 @@ class MemoryStore:
                 """,
                 (player_id, npc_id, score, level, last_delta, reason),
             )
+
+    def save_scene_blackboard(
+        self, world_id: str, npc_id: str, board: SceneBlackboard
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO scene_blackboards
+                    (world_id, npc_id, state_json, updated_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(world_id, npc_id) DO UPDATE SET
+                    state_json = excluded.state_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (world_id, npc_id, board.model_dump_json()),
+            )
+
+    def get_scene_blackboard(
+        self, world_id: str, npc_id: str
+    ) -> SceneBlackboard | None:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                SELECT state_json
+                FROM scene_blackboards
+                WHERE world_id = ? AND npc_id = ?
+                """,
+                (world_id, npc_id),
+            )
+            row = cursor.fetchone()
+
+        if row is None:
+            return None
+        return SceneBlackboard.model_validate_json(row["state_json"])

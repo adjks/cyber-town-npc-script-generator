@@ -36,4 +36,12 @@ CREATE TABLE IF NOT EXISTS relationships (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (player_id, npc_id)
 );
+
+CREATE TABLE IF NOT EXISTS scene_blackboards (
+    world_id TEXT NOT NULL,
+    npc_id TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (world_id, npc_id)
+);
 """
