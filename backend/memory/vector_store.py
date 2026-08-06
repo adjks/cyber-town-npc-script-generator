@@ -48,6 +48,7 @@ class VectorMemoryStore:
         self.collection_name = collection_name
         self.embedding_provider = embedding_provider
         self._ensure_collection()
+        self._backfill_legacy_payloads()
 
     def upsert_memory(
         self,
@@ -173,6 +174,42 @@ class VectorMemoryStore:
                 "Existing Qdrant collection distance mismatch: "
                 f"expected {models.Distance.COSINE}, found {actual_distance}."
             )
+
+    def _backfill_legacy_payloads(self) -> None:
+        offset = None
+        while True:
+            points, next_offset = self.client.scroll(
+                collection_name=self.collection_name,
+                limit=256,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            for point in points:
+                payload = point.payload or {}
+                backfill = {
+                    "visibility_scope": "private_memory",
+                    "epistemic_status": "experienced",
+                    "confidence": 0.6,
+                    "lifecycle_status": "active",
+                }
+                if "player_id" in payload:
+                    backfill["world_id"] = payload["player_id"]
+
+                missing_fields = {
+                    key: value for key, value in backfill.items() if key not in payload
+                }
+                if missing_fields:
+                    self.client.set_payload(
+                        collection_name=self.collection_name,
+                        payload=missing_fields,
+                        points=[point.id],
+                        wait=True,
+                    )
+
+            if next_offset is None:
+                return
+            offset = next_offset
 
     def _search_points(
         self,

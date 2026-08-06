@@ -2,6 +2,7 @@ from pathlib import Path
 import sys
 
 import pytest
+from qdrant_client import models
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -122,3 +123,69 @@ def test_vector_store_prevents_private_memories_from_crossing_npc_boundary(
         assert results == []
     finally:
         store.close()
+
+
+def test_vector_store_backfills_legacy_payloads_before_searching(tmp_path: Path):
+    qdrant_path = tmp_path / "qdrant"
+    embedding_provider = HashEmbeddingProvider(size=32)
+    initial_store = VectorMemoryStore(
+        qdrant_path=qdrant_path,
+        collection_name="test_memories",
+        embedding_provider=embedding_provider,
+    )
+
+    try:
+        initial_store.client.upsert(
+            collection_name="test_memories",
+            points=[
+                models.PointStruct(
+                    id="00000000-0000-0000-0000-000000000001",
+                    vector=embedding_provider.embed("Player one likes music."),
+                    payload={
+                        "memory_id": "m1",
+                        "player_id": "P1",
+                        "npc_id": "SV001",
+                        "text": "Player one likes music.",
+                    },
+                ),
+                models.PointStruct(
+                    id="00000000-0000-0000-0000-000000000002",
+                    vector=embedding_provider.embed("Player two likes music."),
+                    payload={
+                        "memory_id": "m2",
+                        "player_id": "P2",
+                        "npc_id": "SV001",
+                        "text": "Player two likes music.",
+                    },
+                ),
+            ],
+            wait=True,
+        )
+    finally:
+        initial_store.close()
+
+    reopened_store = VectorMemoryStore(
+        qdrant_path=qdrant_path,
+        collection_name="test_memories",
+        embedding_provider=embedding_provider,
+    )
+    try:
+        results = reopened_store.search("P1", "SV001", "music")
+
+        assert [item["memory_id"] for item in results] == ["m1"]
+        assert results[0]["world_id"] == "P1"
+        assert results[0]["visibility_scope"] == "private_memory"
+        assert results[0]["epistemic_status"] == "experienced"
+        assert results[0]["confidence"] == 0.6
+        assert results[0]["lifecycle_status"] == "active"
+        assert (
+            reopened_store.search_memories(
+                world_id="P1",
+                npc_id="SV001",
+                query="music",
+                allowed_scopes={"public_knowledge"},
+            )
+            == []
+        )
+    finally:
+        reopened_store.close()
