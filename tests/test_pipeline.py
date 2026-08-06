@@ -182,6 +182,21 @@ def test_pipeline_returns_chat_response_and_persists_turn():
     assert agent.calls[0]["relationship"]["score"] == 0
 
 
+def test_pipeline_continues_allowed_chat_when_vector_retrieval_fails():
+    pipeline, _, vector, _, agent = build_pipeline()
+
+    def fail_search(*args, **kwargs):
+        raise RuntimeError("vector retrieval unavailable")
+
+    vector.search = fail_search
+    response = pipeline.chat("SV002", "P1", "hello")
+
+    assert response.reply == "Hey there."
+    assert response.evidence.long_memory == []
+    assert response.audit["retrieval"]["long_memory_error"] == "vector retrieval unavailable"
+    assert len(agent.calls) == 1
+
+
 def test_pipeline_maintains_scoped_working_memory_and_boundary_audit():
     pipeline, memory, vector, _, agent = build_pipeline()
 

@@ -146,19 +146,27 @@ def retrieve_evidence(
     try:
         search_memories = vector_store.search_memories
     except AttributeError:
-        long_memory = _copy_evidence_rows(
-            vector_store.search(player_id, npc_id, message, limit=5)
-        )
-    else:
-        long_memory = _copy_evidence_rows(
-            search_memories(
-                world_id=resolved_world_id,
-                npc_id=npc_id,
-                query=message,
-                allowed_scopes={"private_memory", "public_knowledge"},
-                limit=5,
+        try:
+            long_memory = _copy_evidence_rows(
+                vector_store.search(player_id, npc_id, message, limit=5)
             )
-        )
+        except Exception as exc:
+            long_memory = []
+            audit["long_memory_error"] = str(exc)
+    else:
+        try:
+            long_memory = _copy_evidence_rows(
+                search_memories(
+                    world_id=resolved_world_id,
+                    npc_id=npc_id,
+                    query=message,
+                    allowed_scopes={"private_memory", "public_knowledge"},
+                    limit=5,
+                )
+            )
+        except Exception as exc:
+            long_memory = []
+            audit["long_memory_error"] = str(exc)
 
     missing_lore = not lore
     insufficient = (

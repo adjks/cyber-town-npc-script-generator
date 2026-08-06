@@ -39,8 +39,9 @@ class FakeVectorStore:
 
 
 class CapturingVectorStore:
-    def __init__(self, records):
+    def __init__(self, records, error=None):
         self.records = records
+        self.error = error
         self.call = None
 
     def search_memories(self, *, world_id, npc_id, query, allowed_scopes, limit):
@@ -51,6 +52,8 @@ class CapturingVectorStore:
             "allowed_scopes": allowed_scopes,
             "limit": limit,
         }
+        if self.error is not None:
+            raise self.error
         return self.records
 
 
@@ -86,6 +89,40 @@ def test_retriever_uses_bounded_vector_search_and_records_knowledge_boundary():
         "npc_id": "SV002",
         "allowed_scopes": ["private_memory", "public_knowledge"],
         "retrieved_memory_ids": ["m1"],
+    }
+
+
+def test_retriever_audits_modern_vector_search_errors_after_scoped_call():
+    vector_store = CapturingVectorStore(
+        records=[], error=RuntimeError("scoped vector down")
+    )
+
+    result = retrieve_evidence(
+        message="what happened?",
+        player_id="P1",
+        world_id="world-a",
+        npc_id="SV002",
+        public_lore=[],
+        route={"slot": "small_talk", "must": [], "forbid": []},
+        memory_store=FakeMemoryStore(records=[]),
+        vector_store=vector_store,
+    )
+
+    assert vector_store.call == {
+        "world_id": "world-a",
+        "npc_id": "SV002",
+        "query": "what happened?",
+        "allowed_scopes": {"private_memory", "public_knowledge"},
+        "limit": 5,
+    }
+    assert result["evidence"]["long_memory"] == []
+    assert result["audit"]["long_memory_error"] == "scoped vector down"
+    assert result["audit"]["knowledge_boundary"] == {
+        "enforced": True,
+        "world_id": "world-a",
+        "npc_id": "SV002",
+        "allowed_scopes": ["private_memory", "public_knowledge"],
+        "retrieved_memory_ids": [],
     }
 
 
@@ -241,17 +278,20 @@ def test_retriever_captures_short_memory_errors_in_audit():
     assert result["flags"]["insufficient"] is True
 
 
-def test_retriever_propagates_legacy_vector_search_errors():
-    with pytest.raises(RuntimeError, match="vector down"):
-        retrieve_evidence(
-            message="music",
-            player_id="P1",
-            npc_id="SV002",
-            public_lore=[],
-            route={"slot": "festival_info", "must": None, "forbid": None},
-            memory_store=FakeMemoryStore(records=[]),
-            vector_store=FakeVectorStore(error=RuntimeError("vector down")),
-        )
+def test_retriever_audits_legacy_vector_search_errors_and_returns_no_long_memory():
+    result = retrieve_evidence(
+        message="music",
+        player_id="P1",
+        npc_id="SV002",
+        public_lore=[],
+        route={"slot": "festival_info", "must": None, "forbid": None},
+        memory_store=FakeMemoryStore(records=[]),
+        vector_store=FakeVectorStore(error=RuntimeError("vector down")),
+    )
+
+    assert result["evidence"]["long_memory"] == []
+    assert result["audit"]["long_memory_error"] == "vector down"
+    assert result["flags"]["insufficient"] is True
 
 
 def test_retriever_keeps_long_memory_when_short_memory_backend_fails():
