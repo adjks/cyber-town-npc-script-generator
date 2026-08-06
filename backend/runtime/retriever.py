@@ -120,7 +120,9 @@ def retrieve_evidence(
     route: dict,
     memory_store,
     vector_store,
+    world_id: str | None = None,
 ) -> dict:
+    resolved_world_id = world_id or player_id
     slot = route.get("slot", "unmatched")
     must = _normalize_terms(route.get("must"))
     forbid = _normalize_terms(route.get("forbid"))
@@ -142,12 +144,25 @@ def retrieve_evidence(
         audit["short_memory_error"] = str(exc)
 
     try:
+        search_memories = vector_store.search_memories
+    except AttributeError:
+        try:
+            long_memory = _copy_evidence_rows(
+                vector_store.search(player_id, npc_id, message, limit=5)
+            )
+        except Exception as exc:
+            long_memory = []
+            audit["long_memory_error"] = str(exc)
+    else:
         long_memory = _copy_evidence_rows(
-            vector_store.search(player_id, npc_id, message, limit=5)
+            search_memories(
+                world_id=resolved_world_id,
+                npc_id=npc_id,
+                query=message,
+                allowed_scopes={"private_memory", "public_knowledge"},
+                limit=5,
+            )
         )
-    except Exception as exc:
-        long_memory = []
-        audit["long_memory_error"] = str(exc)
 
     missing_lore = not lore
     insufficient = (
@@ -163,6 +178,17 @@ def retrieve_evidence(
             "lore_count": len(lore),
             "short_memory_count": len(short_memory),
             "long_memory_count": len(long_memory),
+            "knowledge_boundary": {
+                "enforced": True,
+                "world_id": resolved_world_id,
+                "npc_id": npc_id,
+                "allowed_scopes": ["private_memory", "public_knowledge"],
+                "retrieved_memory_ids": [
+                    row["memory_id"]
+                    for row in long_memory
+                    if isinstance(row, dict) and row.get("memory_id")
+                ],
+            },
         }
     )
 

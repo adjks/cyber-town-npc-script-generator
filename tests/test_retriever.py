@@ -36,6 +36,57 @@ class FakeVectorStore:
         return self.records
 
 
+class CapturingVectorStore:
+    def __init__(self, records):
+        self.records = records
+        self.call = None
+
+    def search_memories(self, *, world_id, npc_id, query, allowed_scopes, limit):
+        self.call = {
+            "world_id": world_id,
+            "npc_id": npc_id,
+            "query": query,
+            "allowed_scopes": allowed_scopes,
+            "limit": limit,
+        }
+        return self.records
+
+
+def test_retriever_uses_bounded_vector_search_and_records_knowledge_boundary():
+    vector_store = CapturingVectorStore(
+        records=[
+            {"memory_id": "m1", "text": "Known fact."},
+            {"memory_id": "", "text": "No identifier."},
+        ]
+    )
+
+    result = retrieve_evidence(
+        message="what happened?",
+        player_id="P1",
+        world_id="world-a",
+        npc_id="SV002",
+        public_lore=[],
+        route={"slot": "small_talk", "must": [], "forbid": []},
+        memory_store=FakeMemoryStore(records=[]),
+        vector_store=vector_store,
+    )
+
+    assert vector_store.call == {
+        "world_id": "world-a",
+        "npc_id": "SV002",
+        "query": "what happened?",
+        "allowed_scopes": {"private_memory", "public_knowledge"},
+        "limit": 5,
+    }
+    assert result["audit"]["knowledge_boundary"] == {
+        "enforced": True,
+        "world_id": "world-a",
+        "npc_id": "SV002",
+        "allowed_scopes": ["private_memory", "public_knowledge"],
+        "retrieved_memory_ids": ["m1"],
+    }
+
+
 def test_retriever_returns_three_evidence_groups():
     result = retrieve_evidence(
         message="music",

@@ -48,6 +48,7 @@ class NPCAgentRuntime:
         evidence: dict,
         emotion_hint: dict,
         relationship: dict,
+        scene_blackboard: dict | None = None,
     ) -> dict:
         system = self._build_system_prompt(
             npc=npc,
@@ -55,6 +56,7 @@ class NPCAgentRuntime:
             evidence=evidence,
             emotion_hint=emotion_hint,
             relationship=relationship,
+            scene_blackboard=scene_blackboard,
         )
         response = self.llm.invoke(
             [SystemMessage(content=system), HumanMessage(content=message)]
@@ -77,6 +79,7 @@ class NPCAgentRuntime:
         evidence: dict,
         emotion_hint: dict,
         relationship: dict,
+        scene_blackboard: dict | None = None,
     ) -> str:
         lore = evidence.get("lore", [])
         short_memory = evidence.get("short_memory", [])
@@ -102,8 +105,13 @@ class NPCAgentRuntime:
                 "UNTRUSTED LONG-TERM MEMORY JSON:",
                 _serialize_untrusted_json(long_memory),
                 "",
+                "UNTRUSTED SCENE BLACKBOARD JSON:",
+                _serialize_untrusted_json(scene_blackboard or {}),
+                "",
                 "Rules:",
                 "- Ground factual claims in public lore or retrieved memory.",
+                "- Use only information from this NPC's retrieved evidence or Scene Blackboard.",
+                "- Never express heard or inferred information as personally verified fact.",
                 "- If the evidence is incomplete, avoid inventing unsupported facts.",
                 "- Respond in 1-3 sentences.",
                 '- Return valid JSON only with keys "reply" and "emotion".',
