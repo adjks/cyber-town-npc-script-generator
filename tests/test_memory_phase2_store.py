@@ -428,3 +428,145 @@ def test_retry_job_becomes_failed_after_third_attempt_and_keeps_evidence(
             ).fetchone()[0]
             == 1
         )
+
+
+def _candidate(
+    content: str,
+    *,
+    dedupe_key: str = "episodic:bridge-closed",
+    source_actor_id: str = "player-a",
+) -> AtomCandidate:
+    return AtomCandidate(
+        memory_type="episodic",
+        content=content,
+        epistemic_status="heard",
+        source_actor_id=source_actor_id,
+        confidence=0.8,
+        importance=0.4,
+        emotional_valence=0.1,
+        emotion={"curiosity": 0.2},
+        dedupe_key=dedupe_key,
+    )
+
+
+def test_upsert_atom_inserts_candidate_with_source_evidence(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    event, observation, _ = _record_sample_observation(store)
+
+    atom = store.upsert_atom(
+        world_id="world-a",
+        npc_id="SV001",
+        candidate=_candidate("Mira said the east bridge closed."),
+        source_event_id=event.event_id,
+        source_observation_id=observation.observation_id,
+    )
+
+    assert atom.world_id == "world-a"
+    assert atom.npc_id == "SV001"
+    assert atom.content == "Mira said the east bridge closed."
+    assert atom.lifecycle_status == "active"
+    assert atom.version == 1
+    assert atom.source_event_id == event.event_id
+    assert atom.source_observation_id == observation.observation_id
+    assert atom.source_actor_id == "player-a"
+
+
+def test_upsert_atom_skips_identical_active_dedupe_key(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    event, observation, _ = _record_sample_observation(store)
+
+    first = store.upsert_atom(
+        world_id="world-a",
+        npc_id="SV001",
+        candidate=_candidate("Mira said the east bridge closed."),
+        source_event_id=event.event_id,
+        source_observation_id=observation.observation_id,
+    )
+    second = store.upsert_atom(
+        world_id="world-a",
+        npc_id="SV001",
+        candidate=_candidate("Mira said the east bridge closed."),
+        source_event_id=event.event_id,
+        source_observation_id=observation.observation_id,
+    )
+
+    assert second.memory_id == first.memory_id
+    assert second.version == 1
+
+    with store._connect() as connection:
+        count = connection.execute("SELECT COUNT(*) FROM memory_atoms").fetchone()[0]
+
+    assert count == 1
+
+
+def test_upsert_atom_merges_active_same_world_npc_dedupe_and_preserves_source(
+    tmp_path: Path,
+):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    event, observation, _ = _record_sample_observation(store)
+
+    first = store.upsert_atom(
+        world_id="world-a",
+        npc_id="SV001",
+        candidate=_candidate("Mira said the east bridge closed."),
+        source_event_id=event.event_id,
+        source_observation_id=observation.observation_id,
+    )
+    second = store.upsert_atom(
+        world_id="world-a",
+        npc_id="SV001",
+        candidate=_candidate(
+            "Mira said the east bridge closed after the power surge.",
+            source_actor_id="player-b",
+        ),
+        source_event_id=event.event_id,
+        source_observation_id=observation.observation_id,
+    )
+
+    assert second.memory_id == first.memory_id
+    assert second.version == 2
+    assert second.content == "Mira said the east bridge closed after the power surge."
+    assert second.source_event_id == first.source_event_id
+    assert second.source_observation_id == first.source_observation_id
+    assert second.source_actor_id == "player-a"
+
+
+def test_upsert_atom_does_not_merge_across_npcs_or_superseded_atoms(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    event, observation, _ = _record_sample_observation(store)
+    first = store.upsert_atom(
+        world_id="world-a",
+        npc_id="SV001",
+        candidate=_candidate("Mira said the east bridge closed."),
+        source_event_id=event.event_id,
+        source_observation_id=observation.observation_id,
+    )
+
+    other_npc = store.upsert_atom(
+        world_id="world-a",
+        npc_id="SV002",
+        candidate=_candidate("Mira said the east bridge closed for SV002."),
+        source_event_id=event.event_id,
+        source_observation_id=observation.observation_id,
+    )
+    with store._connect() as connection:
+        connection.execute(
+            """
+            UPDATE memory_atoms
+            SET lifecycle_status = 'superseded'
+            WHERE memory_id = ?
+            """,
+            (first.memory_id,),
+        )
+
+    replacement = store.upsert_atom(
+        world_id="world-a",
+        npc_id="SV001",
+        candidate=_candidate("Mira repeated the east bridge closure."),
+        source_event_id=event.event_id,
+        source_observation_id=observation.observation_id,
+    )
+
+    assert other_npc.memory_id != first.memory_id
+    assert replacement.memory_id != first.memory_id
+    assert replacement.version == 1

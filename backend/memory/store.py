@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from backend.memory.models import SceneBlackboard
 from backend.memory.phase2_models import (
+    AtomCandidate,
+    MemoryAtom,
     MemoryProcessingJob,
     NPCObservation,
     WorldEvent,
@@ -402,6 +404,116 @@ class MemoryStore:
             )
             return cursor.rowcount == 1
 
+    def upsert_atom(
+        self,
+        *,
+        world_id: str,
+        npc_id: str,
+        candidate: AtomCandidate,
+        source_event_id: str | None = None,
+        source_observation_id: str | None = None,
+    ) -> MemoryAtom:
+        now = self._utc_now()
+        with self._connect() as connection:
+            existing = None
+            if candidate.dedupe_key is not None:
+                existing = connection.execute(
+                    """
+                    SELECT *
+                    FROM memory_atoms
+                    WHERE world_id = ?
+                      AND npc_id = ?
+                      AND dedupe_key = ?
+                      AND lifecycle_status = 'active'
+                    """,
+                    (world_id, npc_id, candidate.dedupe_key),
+                ).fetchone()
+
+            if existing is not None:
+                if self._atom_matches_candidate(existing, candidate):
+                    return self._row_to_atom(existing)
+                row = connection.execute(
+                    """
+                    UPDATE memory_atoms
+                    SET memory_type = ?,
+                        content = ?,
+                        subject_id = ?,
+                        predicate = ?,
+                        object_id = ?,
+                        epistemic_status = ?,
+                        confidence = ?,
+                        importance = ?,
+                        emotional_valence = ?,
+                        emotion_json = ?,
+                        visibility_scope = ?,
+                        version = version + 1,
+                        updated_at = ?
+                    WHERE memory_id = ?
+                    RETURNING *
+                    """,
+                    (
+                        candidate.memory_type,
+                        candidate.content,
+                        candidate.subject_id,
+                        candidate.predicate,
+                        candidate.object_id,
+                        candidate.epistemic_status,
+                        candidate.confidence,
+                        candidate.importance,
+                        candidate.emotional_valence,
+                        self._dump_json(candidate.emotion),
+                        candidate.visibility_scope,
+                        now,
+                        existing["memory_id"],
+                    ),
+                ).fetchone()
+                return self._row_to_atom(row)
+
+            memory_id = str(uuid4())
+            row = connection.execute(
+                """
+                INSERT INTO memory_atoms
+                    (
+                        memory_id, world_id, npc_id, memory_type, content,
+                        subject_id, predicate, object_id, epistemic_status,
+                        source_event_id, source_observation_id, source_actor_id,
+                        confidence, importance, emotional_valence, emotion_json,
+                        visibility_scope, lifecycle_status, version, dedupe_key,
+                        valid_from, created_at, updated_at
+                    )
+                VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
+                RETURNING *
+                """,
+                (
+                    memory_id,
+                    world_id,
+                    npc_id,
+                    candidate.memory_type,
+                    candidate.content,
+                    candidate.subject_id,
+                    candidate.predicate,
+                    candidate.object_id,
+                    candidate.epistemic_status,
+                    source_event_id,
+                    source_observation_id,
+                    candidate.source_actor_id,
+                    candidate.confidence,
+                    candidate.importance,
+                    candidate.emotional_valence,
+                    self._dump_json(candidate.emotion),
+                    candidate.visibility_scope,
+                    "active",
+                    1,
+                    candidate.dedupe_key,
+                    now,
+                    now,
+                    now,
+                ),
+            ).fetchone()
+        return self._row_to_atom(row)
+
     @staticmethod
     def _utc_now() -> str:
         return datetime.now(UTC).replace(microsecond=0).isoformat()
@@ -482,6 +594,34 @@ class MemoryStore:
             created_at=row["created_at"],
         )
 
+    def _row_to_atom(self, row: sqlite3.Row) -> MemoryAtom:
+        return MemoryAtom(
+            memory_id=row["memory_id"],
+            world_id=row["world_id"],
+            npc_id=row["npc_id"],
+            memory_type=row["memory_type"],
+            content=row["content"],
+            subject_id=row["subject_id"],
+            predicate=row["predicate"],
+            object_id=row["object_id"],
+            epistemic_status=row["epistemic_status"],
+            source_event_id=row["source_event_id"],
+            source_observation_id=row["source_observation_id"],
+            source_actor_id=row["source_actor_id"],
+            confidence=row["confidence"],
+            importance=row["importance"],
+            emotional_valence=row["emotional_valence"],
+            emotion=self._load_json(row["emotion_json"]),
+            visibility_scope=row["visibility_scope"],
+            lifecycle_status=row["lifecycle_status"],
+            version=row["version"],
+            dedupe_key=row["dedupe_key"],
+            valid_from=row["valid_from"],
+            valid_to=row["valid_to"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
     @staticmethod
     def _row_to_job(row: sqlite3.Row) -> MemoryProcessingJob:
         return MemoryProcessingJob(
@@ -494,4 +634,20 @@ class MemoryStore:
             last_error=row["last_error"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+        )
+
+    @staticmethod
+    def _atom_matches_candidate(row: sqlite3.Row, candidate: AtomCandidate) -> bool:
+        return (
+            row["memory_type"] == candidate.memory_type
+            and row["content"] == candidate.content
+            and row["subject_id"] == candidate.subject_id
+            and row["predicate"] == candidate.predicate
+            and row["object_id"] == candidate.object_id
+            and row["epistemic_status"] == candidate.epistemic_status
+            and row["confidence"] == candidate.confidence
+            and row["importance"] == candidate.importance
+            and row["emotional_valence"] == candidate.emotional_valence
+            and json.loads(row["emotion_json"]) == candidate.emotion
+            and row["visibility_scope"] == candidate.visibility_scope
         )
