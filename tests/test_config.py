@@ -97,6 +97,7 @@ def test_settings_preserves_explicit_absolute_pi_command(tmp_path: Path):
 def test_backend_env_example_pi_fields_parse_to_local_settings(monkeypatch):
     backend_dir = Path(__file__).resolve().parents[1] / "backend"
     example = dotenv_values(backend_dir / ".env.example")
+    env_example_text = (backend_dir / ".env.example").read_text(encoding="utf-8")
     for key, value in example.items():
         if value is not None:
             monkeypatch.setenv(key, value)
@@ -107,6 +108,9 @@ def test_backend_env_example_pi_fields_parse_to_local_settings(monkeypatch):
         expected_command = expected_command.with_suffix(".cmd")
 
     assert example["PI_AGENT_DIR"] == "pi_agent"
+    assert example["MEMORY_PHASE2_ENABLED"] == "false"
+    assert example["MEMORY_WORKER_MAX_JOBS"] == "4"
+    assert "Phase 2 记忆" in env_example_text
     assert settings.pi_agent_dir == backend_dir / "pi_agent"
     assert settings.pi_command == str(expected_command)
     assert settings.pi_base_url == "http://127.0.0.1:11434/v1"

@@ -14,8 +14,11 @@ from backend.provider.pi_rpc import PiRuntimeError
 
 
 class FakeService:
-    def __init__(self):
+    def __init__(self, *, memory_phase2_enabled=True):
         self.drained = []
+        self.settings = type(
+            "Settings", (), {"memory_phase2_enabled": memory_phase2_enabled}
+        )()
 
     def health(self):
         return {"status": "ok"}
@@ -74,7 +77,7 @@ class FakePiErrorService(FakeService):
 class FakeDrainErrorService(FakeService):
     def drain_memory_jobs(self, max_jobs=None):
         self.drained.append(max_jobs)
-        raise RuntimeError("worker down")
+        raise RuntimeError("worker down with secret sk-test-123")
 
 
 class FakeClosableService(FakeService):
@@ -153,8 +156,8 @@ def test_chat_route():
     assert service.drained == [None]
 
 
-def test_chat_background_worker_errors_do_not_change_response():
-    service = FakeDrainErrorService()
+def test_chat_route_skips_background_worker_when_phase_two_disabled():
+    service = FakeService(memory_phase2_enabled=False)
     client = TestClient(create_app(service))
 
     response = client.post(
@@ -163,7 +166,25 @@ def test_chat_background_worker_errors_do_not_change_response():
 
     assert response.status_code == 200
     assert response.json()["reply"] == "hello"
+    assert service.drained == []
+
+
+def test_chat_background_worker_errors_do_not_change_response(caplog):
+    service = FakeDrainErrorService()
+    client = TestClient(create_app(service))
+
+    caplog.set_level("WARNING", logger="backend.main")
+    response = client.post(
+        "/chat", json={"npc_id": "SV001", "player_id": "P1", "message": "hello"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["reply"] == "hello"
     assert service.drained == [None]
+    assert "Memory worker drain failed after chat response" in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "sk-test-123" not in caplog.text
+    assert "worker down" not in caplog.text
 
 
 def test_chat_runtime_error_still_raises_for_non_pi_failures():

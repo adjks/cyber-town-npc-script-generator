@@ -10,6 +10,7 @@ from backend.config import Settings
 from backend.agents import NPCAgentRuntime
 from backend.core import service as service_module
 from backend.core.service import NPCService
+from backend.memory.phase2_models import MemoryAtom
 from backend.provider.pi_rpc import PiRuntimeError
 
 TEST_BACKEND_DIR = Path.cwd() / "backend"
@@ -56,6 +57,47 @@ class FakeStateManager:
     def __init__(self, registry, generator):
         self.registry = registry
         self.generator = generator
+
+
+class FakeMemoryStoreWithAtoms:
+    def __init__(self):
+        self.active_atoms = [
+            MemoryAtom(
+                memory_id="atom-1",
+                world_id="P1",
+                npc_id="SV001",
+                memory_type="promise",
+                content="Player will meet Shane tonight.",
+                epistemic_status="experienced",
+                source_event_id="evt-1",
+                source_observation_id="obs-1",
+                confidence=0.8,
+                importance=0.7,
+                emotional_valence=0.1,
+                visibility_scope="private_memory",
+                created_at="2026-08-16T00:00:00+00:00",
+                updated_at="2026-08-16T00:00:00+00:00",
+            )
+        ]
+        self.legacy_records = [
+            {
+                "memory_id": "legacy-1",
+                "player_id": "P1",
+                "npc_id": "SV001",
+                "text": "Legacy memory.",
+                "source": "dialogue",
+                "emotion": "neutral",
+                "created_at": "2026-08-15T00:00:00+00:00",
+            }
+        ]
+
+    def list_active_atoms(self, world_id, npc_id):
+        assert (world_id, npc_id) == ("P1", "SV001")
+        return self.active_atoms
+
+    def list_long_memories(self, player_id, npc_id):
+        assert (player_id, npc_id) == ("P1", "SV001")
+        return self.legacy_records
 
 
 def patch_service_dependencies(monkeypatch):
@@ -201,3 +243,22 @@ def test_service_close_shuts_down_borrowed_runtime_client(monkeypatch):
 
     assert pi_client.shutdown_called is True
     assert pi_client.generate_calls == 0
+
+
+def test_service_memories_prioritize_phase_two_atoms_when_enabled():
+    npc_service = NPCService.__new__(NPCService)
+    npc_service.settings = Settings(
+        backend_dir=TEST_BACKEND_DIR, memory_phase2_enabled=True
+    )
+    npc_service.memory_store = FakeMemoryStoreWithAtoms()
+
+    memories = npc_service.get_memories("P1", "SV001")
+
+    assert [memory["memory_id"] for memory in memories] == ["atom-1", "legacy-1"]
+    assert memories[0]["player_id"] == "P1"
+    assert memories[0]["npc_id"] == "SV001"
+    assert memories[0]["text"] == "Player will meet Shane tonight."
+    assert memories[0]["source"] == "phase2_atom"
+    assert memories[0]["record_kind"] == "atom"
+    assert memories[0]["memory_type"] == "promise"
+    assert memories[1]["record_kind"] == "legacy"

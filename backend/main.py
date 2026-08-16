@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 import sys
 import threading
 from pathlib import Path
@@ -11,6 +12,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_ROOT.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+logger = logging.getLogger(__name__)
 
 try:
     from backend.config import Settings
@@ -83,7 +85,8 @@ def create_app(service=None) -> FastAPI:
         try:
             service = current_service()
             response = service.chat(request)
-            background_tasks.add_task(_drain_memory_jobs_after_response, service)
+            if service.settings.memory_phase2_enabled:
+                background_tasks.add_task(_drain_memory_jobs_after_response, service)
             return response
         except PiRuntimeError as exc:
             raise HTTPException(
@@ -100,8 +103,11 @@ def create_app(service=None) -> FastAPI:
 def _drain_memory_jobs_after_response(service) -> None:
     try:
         service.drain_memory_jobs()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning(
+            "Memory worker drain failed after chat response: error_type=%s",
+            type(exc).__name__,
+        )
 
 
 app = create_app()

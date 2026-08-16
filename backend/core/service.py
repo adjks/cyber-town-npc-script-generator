@@ -113,10 +113,41 @@ class NPCService:
         return self.state_manager.get_statuses()
 
     def get_memories(self, player_id: str, npc_id: str) -> list[dict[str, Any]]:
-        return [
+        legacy_memories = [
             dict(record)
             for record in self.memory_store.list_long_memories(player_id, npc_id)
         ]
+        for record in legacy_memories:
+            record.setdefault("record_kind", "legacy")
+
+        if not self.settings.memory_phase2_enabled:
+            return legacy_memories
+
+        phase2_memories = [
+            self._atom_to_memory_record(atom)
+            for atom in self.memory_store.list_active_atoms(player_id, npc_id)
+        ]
+        return [*phase2_memories, *legacy_memories]
+
+    @staticmethod
+    def _atom_to_memory_record(atom: Any) -> dict[str, Any]:
+        return {
+            "memory_id": atom.memory_id,
+            "player_id": atom.world_id,
+            "npc_id": atom.npc_id,
+            "text": atom.content,
+            "source": "phase2_atom",
+            "emotion": "neutral",
+            "created_at": atom.created_at,
+            "record_kind": "atom",
+            "memory_type": atom.memory_type,
+            "epistemic_status": atom.epistemic_status,
+            "source_event_id": atom.source_event_id,
+            "source_observation_id": atom.source_observation_id,
+            "confidence": atom.confidence,
+            "importance": atom.importance,
+            "visibility_scope": atom.visibility_scope,
+        }
 
     def get_relationship(self, player_id: str, npc_id: str):
         return self.relationship_manager.get(player_id, npc_id)
