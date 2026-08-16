@@ -136,6 +136,18 @@ def create_app(service=None) -> FastAPI:
             "reactions": [item.model_dump(mode="json") for item in reactions],
         }
 
+    @app.post("/world-events/{event_id}/reactions", status_code=202)
+    def trigger_reactions(event_id: str, world_id: str, background_tasks: BackgroundTasks, token: str | None = None):
+        if not ReactionBroker.verify_world_token(app.state.settings.reaction_stream_secret, world_id, token):
+            raise HTTPException(status_code=403, detail="Invalid reaction token")
+        service = current_service()
+        try:
+            batch = service.trigger_reactions(event_id, world_id)
+        except LookupError:
+            raise HTTPException(status_code=404, detail="World event not found")
+        background_tasks.add_task(_run_reaction_batch_after_response, service, event_id, world_id)
+        return {"batch": batch.model_dump(mode="json"), "status": batch.status}
+
     return app
 
 
@@ -147,6 +159,13 @@ def _drain_memory_jobs_after_response(service) -> None:
             "Memory worker drain failed after chat response: error_type=%s",
             type(exc).__name__,
         )
+
+
+def _run_reaction_batch_after_response(service, event_id: str, world_id: str) -> None:
+    try:
+        service.run_reaction_batch(event_id, world_id)
+    except Exception:
+        logger.exception("Reaction background task failed: event_id=%s", event_id)
 
 
 app = create_app()

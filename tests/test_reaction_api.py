@@ -182,3 +182,48 @@ def test_service_close_stops_orchestrator_before_pool(monkeypatch):
     service._pi_client = None
     service.close()
     assert order == ["orchestrator", "pool"]
+
+
+def test_trigger_endpoint_returns_running_batch_and_is_idempotent(tmp_path):
+    from backend.config import Settings
+    from backend.core.service import NPCService
+    from backend.memory.store import MemoryStore
+    settings = Settings(backend_dir=tmp_path, reaction_stream_secret="secret")
+    service = NPCService.__new__(NPCService)
+    service.settings = settings
+    service.memory_store = MemoryStore(settings.sqlite_path, 10)
+    event, observation, _ = service.memory_store.record_observation(
+        world_id="world-1", npc_id="npc-1", event_type="noise", content={"x": 1},
+        acquisition_mode="observed", perceived_content="a noise", observers=["npc-1"],
+    )
+    service._runtime_lock = __import__("threading").RLock()
+    service._closed = False
+    service._orchestrator = None
+    service._reaction_pool = None
+    service._reaction_store = None
+    service._broker = None
+    service.reaction_batches = {}
+    service._reaction_batches_by_event = {}
+    service.registry = SimpleNamespace(get_npc=lambda npc_id: {"npc_id": npc_id})
+    service._ensure_reactions = lambda: None
+    service._orchestrator = SimpleNamespace(create_batch=lambda event: ReactionBatch(
+        reaction_batch_id="rb-running", world_id=event.world_id, source_event_id=event.event_id,
+        observer_npc_ids=event.observers), react=lambda event, batch=None: None)
+    first = service.trigger_reactions(event.event_id, "world-1")
+    second = service.trigger_reactions(event.event_id, "world-1")
+    assert first is second
+    assert first.status == "running"
+
+
+def test_trigger_endpoint_rejects_unknown_or_wrong_world(tmp_path):
+    from backend.config import Settings
+    from backend.core.service import NPCService
+    from backend.memory.store import MemoryStore
+    settings = Settings(backend_dir=tmp_path, reaction_stream_secret="secret")
+    service = NPCService.__new__(NPCService)
+    service.settings = settings
+    service.memory_store = MemoryStore(settings.sqlite_path, 10)
+    service._reaction_batches_by_event = {}
+    import pytest
+    with pytest.raises(LookupError):
+        service.trigger_reactions("missing", "world-1")

@@ -53,17 +53,12 @@ class ReactionOrchestrator:
         self._closed = False
         self._state_lock = threading.Lock()
 
-    def react(self, event: WorldEvent) -> ReactionBatch:
+    def react(self, event: WorldEvent, batch: ReactionBatch | None = None) -> ReactionBatch:
         with self._state_lock:
             if self._closed:
                 raise RuntimeError("reaction orchestrator is shut down")
         observers = list(dict.fromkeys(event.observers))
-        batch = ReactionBatch(
-            reaction_batch_id=f"rb_{uuid.uuid4().hex}",
-            world_id=event.world_id,
-            source_event_id=event.event_id,
-            observer_npc_ids=observers,
-        )
+        batch = batch or self.create_batch(event)
         self._emit("reaction.batch.started", batch)
         if not observers:
             completed = batch.model_copy(update={"status": "completed"})
@@ -101,6 +96,15 @@ class ReactionOrchestrator:
         completed = batch.model_copy(update={"status": "completed"})
         self._emit("reaction.batch.completed", completed)
         return completed
+
+    @staticmethod
+    def create_batch(event: WorldEvent) -> ReactionBatch:
+        return ReactionBatch(
+            reaction_batch_id=f"rb_{uuid.uuid4().hex}",
+            world_id=event.world_id,
+            source_event_id=event.event_id,
+            observer_npc_ids=list(dict.fromkeys(event.observers)),
+        )
 
     def _run_one(self, batch: ReactionBatch, event: WorldEvent, npc_id: str) -> EphemeralReaction:
         client = None

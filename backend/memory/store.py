@@ -351,6 +351,19 @@ class MemoryStore:
             return None
         return self._row_to_world_event(row)
 
+    def list_observations_for_event(self, world_id: str, event_id: str) -> list[NPCObservation]:
+        """Return only persisted direct observations for a world event."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM npc_observations
+                WHERE world_id = ? AND event_id = ?
+                ORDER BY observer_npc_id, observation_id
+                """,
+                (world_id, event_id),
+            ).fetchall()
+        return [self._row_to_observation(row) for row in rows]
+
     def get_job(self, job_id: str) -> MemoryProcessingJob | None:
         with self._connect() as connection:
             row = connection.execute(

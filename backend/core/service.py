@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import threading
+import logging
+import uuid
 from typing import Any
 
 try:
@@ -20,6 +22,7 @@ try:
     from backend.reactions.orchestrator import ReactionOrchestrator
     from backend.reactions.pool import PiAgentPool
     from backend.reactions.store import EphemeralReactionStore
+    from backend.reactions.models import ReactionBatch
     from backend.town.batch_generator import BatchStatusGenerator
     from backend.town.relationship_manager import RelationshipManager
     from backend.town.state_manager import TownStateManager
@@ -40,9 +43,12 @@ except ImportError:
     from reactions.orchestrator import ReactionOrchestrator
     from reactions.pool import PiAgentPool
     from reactions.store import EphemeralReactionStore
+    from reactions.models import ReactionBatch
     from town.batch_generator import BatchStatusGenerator
     from town.relationship_manager import RelationshipManager
     from town.state_manager import TownStateManager
+
+logger = logging.getLogger(__name__)
 
 
 class NPCService:
@@ -77,6 +83,8 @@ class NPCService:
         self._orchestrator = None
         self._broker = None
         self.reaction_batches = {}
+        self._reaction_batches_by_event = {}
+        self._reaction_pending = {}
         self.dialogue_logger = DialogueLogger(settings.logs_dir)
         self.audit_logger = AuditLogger(settings.logs_dir)
         self.state_manager = TownStateManager(
@@ -220,7 +228,7 @@ class NPCService:
                 pool=self._reaction_pool,
                 store=self._reaction_store,
                 persona_provider=lambda npc_id: self.registry.get_npc(npc_id),
-                observation_provider=lambda *_args: {},
+                observation_provider=self._reaction_observation,
                 blackboard_provider=lambda *_args: {},
                 memory_provider=lambda *_args: [],
                 queue_max_size=self.settings.reaction_queue_max_size,
@@ -229,6 +237,60 @@ class NPCService:
                 fallback_enabled=self.settings.reaction_fallback_enabled,
                 event_sink=self._on_reaction_event,
             )
+
+    def _reaction_observation(self, world_id: str, npc_id: str, event_id: str):
+        observation = getattr(self, "_reaction_observations", {}).get((world_id, event_id, npc_id))
+        return observation or {}
+
+    def trigger_reactions(self, event_id: str, world_id: str):
+        """Create a running batch from persisted direct observations only."""
+        event = self.memory_store.get_world_event(world_id, event_id)
+        if event is None:
+            raise LookupError("world event not found")
+        observations = self.memory_store.list_observations_for_event(world_id, event_id)
+        by_npc = {item.observer_npc_id: item for item in observations}
+        observer_ids = [npc_id for npc_id in event.observers if npc_id in by_npc]
+        if not observer_ids:
+            raise LookupError("world event has no direct observers")
+        event = event.model_copy(update={"observers": observer_ids})
+        key = (world_id, event_id)
+        with self._runtime_lock:
+            existing = self._reaction_batches_by_event.get(key)
+            if existing is not None and existing.status == "running":
+                return existing
+            self._reaction_observations = {
+                (world_id, event_id, npc_id): by_npc[npc_id] for npc_id in observer_ids
+            }
+            self._ensure_reactions()
+            create_batch = getattr(self._orchestrator, "create_batch", None)
+            batch = create_batch(event) if create_batch else ReactionBatch(
+                reaction_batch_id=f"rb_{uuid.uuid4().hex}", world_id=world_id,
+                source_event_id=event_id, observer_npc_ids=observer_ids,
+            )
+            self.reaction_batches[batch.reaction_batch_id] = batch
+            self._reaction_batches_by_event[key] = batch
+            self._reaction_pending[key] = event
+            return batch
+
+    def run_reaction_batch(self, event_id: str, world_id: str) -> None:
+        key = (world_id, event_id)
+        with self._runtime_lock:
+            event = self._reaction_pending.pop(key, None)
+            batch = self._reaction_batches_by_event.get(key)
+            orchestrator = self._orchestrator
+        if event is None or batch is None or orchestrator is None:
+            return
+        try:
+            completed = orchestrator.react(event, batch=batch)
+            with self._runtime_lock:
+                self.reaction_batches[completed.reaction_batch_id] = completed
+                self._reaction_batches_by_event[key] = completed
+        except Exception:
+            logger.exception("Reaction batch failed: event_id=%s", event_id)
+            failed = batch.model_copy(update={"status": "failed"})
+            with self._runtime_lock:
+                self.reaction_batches[batch.reaction_batch_id] = failed
+                self._reaction_batches_by_event[key] = failed
 
     @property
     def reaction_store(self) -> EphemeralReactionStore:
