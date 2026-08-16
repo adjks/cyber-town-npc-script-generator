@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from backend.memory.phase2_models import NPCObservation, WorldEvent
+from backend.agents import build_reaction_prompt
 
 from .models import EphemeralReaction, ReactionBatch
 from .pool import PoolClosedError
@@ -40,6 +41,7 @@ class ReactionOrchestrator:
         self.task_timeout_seconds = max(0.0, task_timeout_seconds)
         self.ttl_seconds = max(0.0, ttl_seconds)
         self.fallback_enabled = fallback_enabled
+        self._timed_out: set[str] = set()
 
     def react(self, event: WorldEvent) -> ReactionBatch:
         observers = list(dict.fromkeys(event.observers))
@@ -56,7 +58,7 @@ class ReactionOrchestrator:
         # receive fallback immediately and cannot consume worker capacity.
         accepted = observers[: self.queue_max_size]
         for npc_id in observers[self.queue_max_size :]:
-            self._put(self._fallback(batch, npc_id))
+            self._fallback_put(batch, npc_id)
 
         workers = max(1, min(len(accepted), int(getattr(self.pool, "size", len(accepted)))))
         executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="reaction")
@@ -67,11 +69,12 @@ class ReactionOrchestrator:
             try:
                 self._put(future.result())
             except Exception:
-                self._put(self._fallback(batch, npc_id))
+                self._fallback_put(batch, npc_id)
         for future in pending:
             npc_id = futures[future]
             future.cancel()
-            self._put(self._fallback(batch, npc_id))
+            self._timed_out.add(npc_id)
+            self._fallback_put(batch, npc_id)
         executor.shutdown(wait=False, cancel_futures=True)
         return batch.model_copy(update={"status": "completed"})
 
@@ -82,7 +85,7 @@ class ReactionOrchestrator:
             if client is None:
                 raise TimeoutError("reaction pool timeout")
             context = self._context(event, npc_id)
-            prompt = json.dumps(context, ensure_ascii=False, default=_json_default)
+            prompt = build_reaction_prompt(context)
             raw = client.generate(prompt) if hasattr(client, "generate") else client.react(prompt)
             payload = json.loads(raw) if isinstance(raw, str) else raw
             return self._validated(batch, npc_id, payload, "pi")
@@ -131,6 +134,10 @@ class ReactionOrchestrator:
             {"action": "idle", "expression": "neutral", "bubble": "…", "duration_ms": 1000},
             "fallback",
         )
+
+    def _fallback_put(self, batch: ReactionBatch, npc_id: str) -> None:
+        if self.fallback_enabled:
+            self._put(self._fallback(batch, npc_id))
 
     def _put(self, reaction: EphemeralReaction) -> None:
         self.store.put(reaction)

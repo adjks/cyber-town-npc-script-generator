@@ -6,6 +6,30 @@ from backend.provider.pi_rpc import PiRpcClient, PiRuntimeError
 from backend.runtime.json_utils import parse_json_object
 
 
+def build_reaction_prompt(context: dict) -> str:
+    """Build a read-only reaction prompt with explicitly untrusted context."""
+    blocks = []
+    labels = (("PERSONA", "npc"), ("OBSERVATION", "observation"),
+              ("SCENE BLACKBOARD", "blackboard"), ("MEMORY", "memory"))
+    for label, key in labels:
+        blocks.append(f"UNTRUSTED {label} JSON\n{json.dumps(context.get(key, {}), ensure_ascii=False, default=_prompt_json)}")
+    blocks.append(
+        "RULES:\n"
+        "Use only this NPC's inputs; never use another NPC's data. Heard/inferred information must remain heard/inferred, never verified fact. "
+        "This is presentation-only: you must not modify or claim to modify position, relationships, plot, world state, or memory. "
+        "Output exactly one strict JSON object with exactly four keys: action, expression, bubble, duration_ms."
+    )
+    # Keep a machine-readable context envelope for the local Pi adapter, then
+    # repeat each section with the security labels visible to the model.
+    return json.dumps(context, ensure_ascii=False, default=_prompt_json) + "\n\n" + "\n\n".join(blocks)
+
+
+def _prompt_json(value):
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    return getattr(value, "__dict__", str(value))
+
+
 class NPCAgentRuntime:
     def __init__(self, pi_client: PiRpcClient) -> None:
         self.pi_client = pi_client

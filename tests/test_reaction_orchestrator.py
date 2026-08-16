@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from backend.memory.phase2_models import NPCObservation, WorldEvent
 from backend.reactions.orchestrator import ReactionOrchestrator
 from backend.reactions.store import EphemeralReactionStore
+from backend.agents import build_reaction_prompt
 
 
 class FakePool:
@@ -29,7 +30,7 @@ class FakePool:
             self.active -= 1
 
     def generate(self, prompt):
-        prompt = json.loads(prompt)
+        prompt = json.loads(prompt.split("\n\n", 1)[0])
         npc_id = prompt["npc"]["npc_id"]
         time.sleep(0.02)
         response = self.responses[npc_id]
@@ -82,7 +83,7 @@ def test_each_prompt_contains_only_that_npcs_context():
     pool.responses = pool.responses
     original = pool.generate
     def capture(prompt):
-        seen.append(json.loads(prompt))
+        seen.append(json.loads(prompt.split("\n\n", 1)[0]))
         return original(prompt)
     pool.generate = capture
     make_orchestrator(pool).react(event(["a", "b"]))
@@ -132,3 +133,56 @@ def test_orchestrated_reaction_expires_from_ttl_store():
     orch = make_orchestrator(pool, ttl_seconds=0)
     batch = orch.react(event(["a"]))
     assert orch.store.get_batch(batch.reaction_batch_id) == []
+
+
+def test_fallback_disabled_does_not_store_failed_npc_reaction():
+    pool = FakePool({"a": RuntimeError("down")})
+    orch = make_orchestrator(pool, fallback_enabled=False)
+    batch = orch.react(event(["a"]))
+    assert orch.store.get_batch(batch.reaction_batch_id) == []
+
+
+def test_reaction_prompt_marks_all_context_untrusted_and_forbids_mutation():
+    prompt = build_reaction_prompt({"npc": {"npc_id": "a"}, "observation": {}, "blackboard": {}, "memory": []})
+    assert "UNTRUSTED PERSONA JSON" in prompt
+    assert "UNTRUSTED OBSERVATION JSON" in prompt
+    assert "UNTRUSTED SCENE BLACKBOARD JSON" in prompt
+    assert "UNTRUSTED MEMORY JSON" in prompt
+    assert "exactly" in prompt and "action" in prompt and "duration_ms" in prompt
+    assert "must not modify" in prompt
+
+
+def test_non_observer_context_providers_are_never_called():
+    calls = []
+    pool = FakePool({"a": json.dumps({"action": "idle", "expression": "neutral", "bubble": "ok", "duration_ms": 500})})
+    orch = ReactionOrchestrator(
+        pool=pool, store=EphemeralReactionStore(),
+        persona_provider=lambda npc: calls.append(("persona", npc)) or {"npc_id": npc},
+        observation_provider=lambda *args: calls.append(("observation", args)) or {},
+        blackboard_provider=lambda *args: calls.append(("blackboard", args)) or {},
+        memory_provider=lambda *args: calls.append(("memory", args)) or [],
+    )
+    orch.react(event(["a"]))
+    assert all(call[1] != "b" and (not isinstance(call[1], tuple) or "b" not in call[1]) for call in calls)
+
+
+def test_schema_values_outside_allowlist_or_bounds_use_fallback():
+    pool = FakePool({"a": json.dumps({"action": "teleport", "expression": "neutral", "bubble": "ok", "duration_ms": 500})})
+    orch = make_orchestrator(pool)
+    batch = orch.react(event(["a"]))
+    item = orch.store.get_batch(batch.reaction_batch_id)[0]
+    assert item.origin == "fallback"
+
+
+def test_late_timed_out_worker_cannot_replace_fallback():
+    class SlowPool(FakePool):
+        def generate(self, prompt):
+            time.sleep(0.08)
+            return super().generate(prompt)
+
+    pool = SlowPool({"a": json.dumps({"action": "nod", "expression": "happy", "bubble": "late", "duration_ms": 500})})
+    orch = make_orchestrator(pool, task_timeout_seconds=0.01)
+    batch = orch.react(event(["a"]))
+    time.sleep(0.12)
+    item = orch.store.get_batch(batch.reaction_batch_id)[0]
+    assert item.origin == "fallback"
