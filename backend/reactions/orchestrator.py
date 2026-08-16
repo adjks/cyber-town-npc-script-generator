@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -13,6 +14,8 @@ from backend.agents import build_reaction_prompt
 from .models import EphemeralReaction, ReactionBatch
 from .pool import PoolClosedError
 from .store import EphemeralReactionStore
+
+logger = logging.getLogger(__name__)
 
 
 class ReactionOrchestrator:
@@ -172,7 +175,10 @@ class ReactionOrchestrator:
 
     def _emit(self, event_type: str, batch: ReactionBatch, reaction: EphemeralReaction | None = None) -> None:
         if self.event_sink is not None:
-            self.event_sink(event_type, batch, reaction)
+            try:
+                self.event_sink(event_type, batch, reaction)
+            except Exception:
+                logger.exception("Reaction event sink failed")
 
     def close(self) -> None:
         with self._state_lock:

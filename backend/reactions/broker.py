@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import hashlib
+import hmac
 from typing import Any, Literal
 
 from fastapi import WebSocket
@@ -51,6 +53,16 @@ class ReactionBroker:
         self._connections: dict[str, set[WebSocket]] = {}
         self._lock = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
+
+    @staticmethod
+    def world_token(secret: str, world_id: str) -> str:
+        return hmac.new(secret.encode(), world_id.encode(), hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def verify_world_token(secret: str, world_id: str, token: str | None) -> bool:
+        if not token:
+            return False
+        return hmac.compare_digest(ReactionBroker.world_token(secret, world_id), token)
 
     async def connect(self, world_id: str, websocket: WebSocket) -> None:
         await websocket.accept()

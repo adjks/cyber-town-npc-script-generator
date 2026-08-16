@@ -191,14 +191,16 @@ class NPCService:
     @property
     def broker(self) -> ReactionBroker:
         with self._runtime_lock:
+            if self._closed:
+                raise PiRuntimeError("Pi NPC service is closed")
             if self._broker is None:
                 self._broker = ReactionBroker()
             return self._broker
 
     def _ensure_reactions(self) -> None:
-        if self._orchestrator is not None:
-            return
         with self._runtime_lock:
+            if self._closed:
+                raise PiRuntimeError("Pi NPC service is closed")
             if self._orchestrator is not None:
                 return
             self._reaction_store = EphemeralReactionStore()
@@ -244,6 +246,11 @@ class NPCService:
         return batch
 
     def _on_reaction_event(self, event_type: str, batch: Any, reaction: Any = None) -> None:
+        with self._runtime_lock:
+            if event_type.endswith("started"):
+                self.reaction_batches[batch.reaction_batch_id] = batch
+            elif event_type.endswith("completed"):
+                self.reaction_batches[batch.reaction_batch_id] = batch
         payload = {
             "type": event_type,
             "world_id": batch.world_id,
@@ -252,6 +259,12 @@ class NPCService:
             "reaction": reaction.model_dump(mode="json") if reaction is not None else None,
         }
         self.broker.broadcast_from_thread(batch.world_id, payload)
+
+    async def aclose(self) -> None:
+        broker = self._broker
+        if broker is not None:
+            await broker.close()
+        self.close()
 
     def close(self) -> None:
         with self._runtime_lock:

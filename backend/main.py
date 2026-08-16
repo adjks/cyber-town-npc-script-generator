@@ -19,11 +19,13 @@ try:
     from backend.core.service import NPCService
     from backend.models import ChatRequest
     from backend.provider.pi_rpc import PiRuntimeError
+    from backend.reactions.broker import ReactionBroker
 except ImportError:
     from config import Settings
     from core.service import NPCService
     from models import ChatRequest
     from provider.pi_rpc import PiRuntimeError
+    from reactions.broker import ReactionBroker
 
 
 def create_app(service=None) -> FastAPI:
@@ -36,6 +38,10 @@ def create_app(service=None) -> FastAPI:
                 app.state.service_closed = True
                 active_service = app.state.service
                 app.state.service = None
+            close = getattr(active_service, "aclose", None)
+            if close is not None:
+                await close()
+                return
             close = getattr(active_service, "close", None)
             if close is not None:
                 close()
@@ -98,7 +104,10 @@ def create_app(service=None) -> FastAPI:
             ) from exc
 
     @app.websocket("/ws/reactions/{world_id}")
-    async def reaction_socket(websocket: WebSocket, world_id: str):
+    async def reaction_socket(websocket: WebSocket, world_id: str, token: str | None = None):
+        if not ReactionBroker.verify_world_token(app.state.settings.reaction_stream_secret, world_id, token):
+            await websocket.close(code=1008)
+            return
         service = current_service()
         broker = service.broker
         await broker.connect(world_id, websocket)
@@ -111,7 +120,9 @@ def create_app(service=None) -> FastAPI:
             await broker.disconnect(world_id, websocket)
 
     @app.get("/reaction-batches/{batch_id}")
-    def get_reaction_batch(batch_id: str, world_id: str):
+    def get_reaction_batch(batch_id: str, world_id: str, token: str | None = None):
+        if not ReactionBroker.verify_world_token(app.state.settings.reaction_stream_secret, world_id, token):
+            raise HTTPException(status_code=403, detail="Invalid reaction token")
         service = current_service()
         get_batch = getattr(service, "get_existing_reaction_batch", None)
         batch = get_batch(batch_id) if get_batch else getattr(service, "reaction_batches", {}).get(batch_id)
