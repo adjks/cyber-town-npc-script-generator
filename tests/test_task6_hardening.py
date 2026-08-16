@@ -169,3 +169,35 @@ def test_reaction_access_rejects_tokens_without_valid_signature(issued):
     app = create_app(service)
     with TestClient(app) as client:
         assert client.post("/reaction-access/world-1", headers={"X-Reaction-Client-Key": "desktop"}).status_code == 503
+
+
+def test_orchestrator_submit_failure_releases_capacity():
+    pool = BlockingPool()
+    orch = make_orch(pool, queue_max_size=0)
+    class FailingExecutor:
+        def submit(self, *args, **kwargs):
+            orch.close()
+            raise RuntimeError("executor closed")
+        def shutdown(self, **kwargs): pass
+    orch._executor = FailingExecutor()
+    batch = orch.react(event())
+    assert orch.active_count == 0
+    assert orch._capacity.acquire(blocking=False)
+    orch._capacity.release()
+    assert orch.store.get_batch(batch.reaction_batch_id)
+
+
+def test_service_close_releases_runtime_lock_before_component_close():
+    from backend.core.service import NPCService
+    lock_seen = []
+    class Orchestrator:
+        def close(self): lock_seen.append(service._runtime_lock.acquire(blocking=False)); service._runtime_lock.release()
+        def drain(self, timeout): return True
+    class Pool:
+        def close(self): lock_seen.append(service._runtime_lock.acquire(blocking=False)); service._runtime_lock.release()
+    service = object.__new__(NPCService)
+    service._runtime_lock = threading.RLock(); service._closed = False; service._pi_client = None
+    service.settings = SimpleNamespace(reaction_task_timeout_seconds=0.1)
+    service._orchestrator = Orchestrator(); service._reaction_pool = Pool(); service._broker = None
+    service.close()
+    assert lock_seen == [True, True]

@@ -80,7 +80,12 @@ class ReactionOrchestrator:
                 self._fallback_put(batch, npc_id)
         futures = {}
         for npc_id in accepted:
-            future = self._executor.submit(self._run_one, batch, event, npc_id)
+            try:
+                future = self._executor.submit(self._run_one, batch, event, npc_id)
+            except Exception:
+                self._capacity.release()
+                self._fallback_put(batch, npc_id)
+                continue
             with self._active_condition:
                 self._active_futures.add(future)
             def _finished(done_future, *, capacity=self._capacity):

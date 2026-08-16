@@ -415,48 +415,53 @@ class NPCService:
             self._audit_reaction("reaction", batch, reaction=reaction)
 
     async def aclose(self) -> None:
-        broker = self._broker
+        components = self._detach_reaction_components()
+        orchestrator, pool, broker, pi_client = components
         if broker is not None:
             await broker.close()
-        self.close()
+        self._shutdown_reaction_components(orchestrator, pool, broker, pi_client, broker_closed=True)
 
     def close(self) -> None:
+        components = self._detach_reaction_components()
+        self._shutdown_reaction_components(*components)
+
+    def _detach_reaction_components(self):
         with self._runtime_lock:
             if self._closed:
-                return
+                return (None, None, None, None)
             self._closed = True
             orchestrator = self._orchestrator
             pool = self._reaction_pool
             broker = getattr(self, "_broker", None)
+            pi_client = self._pi_client
             self._orchestrator = None
             self._reaction_pool = None
             self._broker = None
-            if orchestrator is not None:
-                orchestrator.close()
-                drain = getattr(orchestrator, "drain", None)
-                if drain is not None:
-                    timeout = float(getattr(self.settings, "reaction_task_timeout_seconds", 8)) + 0.25
-                    if not drain(timeout=timeout):
-                        logger.warning("Reaction orchestrator drain timed out; pool shutdown may retain leased clients")
-            if pool is not None:
-                pool.close()
-            if broker is not None:
-                # No websocket loop should outlive the service.  This is a
-                # synchronous close path; schedule cleanup when possible.
-                try:
-                    import asyncio
-                    loop = getattr(broker, "_loop", None)
-                    if loop is not None and not loop.is_closed():
-                        asyncio.run_coroutine_threadsafe(broker.close(), loop)
-                except Exception:
-                    pass
-            pi_client = self._pi_client
             self._pi_client = None
-            if pi_client is not None:
-                self._agent_runtime = None
-            if pi_client is not None:
-                shutdown = getattr(pi_client, "shutdown", None)
-                if shutdown is not None:
-                    shutdown()
-                else:
-                    pi_client.close()
+            self._agent_runtime = None
+        return orchestrator, pool, broker, pi_client
+
+    def _shutdown_reaction_components(self, orchestrator, pool, broker, pi_client, *, broker_closed=False):
+        if orchestrator is not None:
+            orchestrator.close()
+            drain = getattr(orchestrator, "drain", None)
+            if drain is not None:
+                timeout = float(getattr(self.settings, "reaction_task_timeout_seconds", 8)) + 0.25
+                if not drain(timeout=timeout):
+                    logger.warning("Reaction orchestrator drain timed out; pool shutdown may retain leased clients")
+        if pool is not None:
+            pool.close()
+        if broker is not None and not broker_closed:
+            try:
+                import asyncio
+                loop = getattr(broker, "_loop", None)
+                if loop is not None and not loop.is_closed():
+                    asyncio.run_coroutine_threadsafe(broker.close(), loop)
+            except Exception:
+                pass
+        if pi_client is not None:
+            shutdown = getattr(pi_client, "shutdown", None)
+            if shutdown is not None:
+                shutdown()
+            else:
+                pi_client.close()
