@@ -71,7 +71,11 @@ def test_reaction_model_rejects_naive_timestamps():
             world_id="world-1",
             source_event_id="event-1",
             created_at=datetime(2026, 1, 1),
+            expires_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
         )
+
+    with pytest.raises(ValueError, match="expires_at"):
+        ReactionBatch(reaction_batch_id="batch-2", world_id="world-1", source_event_id="event-1")
 
 
 def test_reaction_store_uses_utc_expiration_boundary():

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 ALLOWED_ACTIONS = frozenset(
@@ -22,7 +22,7 @@ class ReactionBatch(BaseModel):
     status: Literal["running", "completed", "failed"] = "running"
     observer_npc_ids: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    expires_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    expires_at: datetime
 
     @field_validator("created_at")
     @classmethod
@@ -37,6 +37,12 @@ class ReactionBatch(BaseModel):
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("expires_at must include a timezone")
         return value
+
+    @model_validator(mode="after")
+    def require_future_expiration(self) -> "ReactionBatch":
+        if self.expires_at <= self.created_at:
+            raise ValueError("expires_at must be later than created_at")
+        return self
 
 
 class EphemeralReaction(BaseModel):

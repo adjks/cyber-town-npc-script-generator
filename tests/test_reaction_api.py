@@ -98,7 +98,7 @@ def test_websocket_invalid_event_is_not_exposed_to_client():
 
 
 def test_reaction_batch_query_enforces_world_and_ttl():
-    batch = ReactionBatch(reaction_batch_id="rb-1", world_id="world-1", source_event_id="evt")
+    batch = ReactionBatch(reaction_batch_id="rb-1", world_id="world-1", source_event_id="evt", expires_at=datetime.now(timezone.utc) + timedelta(seconds=30))
     item = reaction()
     service = fake_service(batch, item)
     app = configured_app(service)
@@ -134,7 +134,7 @@ def test_broker_rejects_world_mismatch_and_unknown_event_fields():
 
 def test_reaction_event_requires_typed_payload_and_matching_origin():
     from backend.reactions.broker import ReactionEvent
-    batch = ReactionBatch(reaction_batch_id="rb-1", world_id="world-1", source_event_id="evt")
+    batch = ReactionBatch(reaction_batch_id="rb-1", world_id="world-1", source_event_id="evt", expires_at=datetime.now(timezone.utc) + timedelta(seconds=30))
     item = reaction()
     assert ReactionEvent(type="reaction.batch.started", world_id="world-1", reaction_batch_id="rb-1", batch=batch).model_dump(mode="json")["batch"]["reaction_batch_id"] == "rb-1"
     assert ReactionEvent(type="reaction.ready", world_id="world-1", reaction_batch_id="rb-1", reaction=item).reaction is item
@@ -159,7 +159,7 @@ def test_reaction_event_requires_typed_payload_and_matching_origin():
 
 def test_query_does_not_initialize_reaction_components():
     calls = []
-    batch = ReactionBatch(reaction_batch_id="rb-1", world_id="world-1", source_event_id="evt")
+    batch = ReactionBatch(reaction_batch_id="rb-1", world_id="world-1", source_event_id="evt", expires_at=datetime.now(timezone.utc) + timedelta(seconds=30))
     class LazyService:
         reaction_batches = {"rb-1": batch}
         broker = None
@@ -280,3 +280,19 @@ def test_post_reactions_only_uses_direct_observer_batch():
     batch = service.trigger_reactions(event.event_id, "world-1")
     assert batch.observer_npc_ids == ["npc-1"]
     assert service.memory_store.get_relationship("world-1", "npc-1")["score"] == 0
+
+
+def test_post_reactions_returns_404_for_event_without_observers():
+    from backend.main import create_app
+    from backend.reactions.broker import ReactionBroker
+    service = SimpleNamespace(
+        settings=SimpleNamespace(reaction_stream_secret="secret", reaction_stream_token_ttl_seconds=60),
+        trigger_reactions=lambda event_id, world_id: (_ for _ in ()).throw(LookupError("no direct observers")),
+        close=lambda: None,
+    )
+    app = create_app(service)
+    app.state.settings.reaction_stream_secret = "secret"
+    token = ReactionBroker.world_token("secret", "world-1")
+    with TestClient(app) as client:
+        response = client.post(f"/world-events/no-observers/reactions?world_id=world-1&token={token}")
+    assert response.status_code == 404

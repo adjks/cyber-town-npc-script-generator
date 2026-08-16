@@ -293,6 +293,11 @@ class NPCService:
                 source_event_id=event_id, observer_npc_ids=observer_ids,
                 expires_at=datetime.now(timezone.utc) + timedelta(seconds=self.settings.reaction_task_timeout_seconds + self.settings.reaction_ttl_seconds),
                 )
+            minimum_expiry = datetime.now(timezone.utc) + timedelta(
+                seconds=self.settings.reaction_task_timeout_seconds + self.settings.reaction_ttl_seconds
+            )
+            if batch.expires_at <= batch.created_at or batch.expires_at <= datetime.now(timezone.utc):
+                batch = batch.model_copy(update={"expires_at": minimum_expiry})
             self.reaction_batches[batch.reaction_batch_id] = batch
             self._reaction_batches_by_event[key] = batch
             self._reaction_pending[key] = event
