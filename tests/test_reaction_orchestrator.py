@@ -113,3 +113,22 @@ def test_no_persistent_write_api_is_called():
     orch = make_orchestrator(pool)
     orch.react(event(["a"]))
     assert calls == []
+
+
+def test_queue_overflow_and_wrong_json_types_use_fallback():
+    pool = FakePool({
+        "a": json.dumps({"action": "idle", "expression": "neutral", "bubble": "ok", "duration_ms": "500"}),
+        "b": json.dumps({"action": "idle", "expression": "neutral", "bubble": "ok", "duration_ms": 500}),
+    }, size=1)
+    orch = make_orchestrator(pool, queue_max_size=1)
+    batch = orch.react(event(["a", "b"]))
+    items = {item.npc_id: item for item in orch.store.get_batch(batch.reaction_batch_id)}
+    assert items["a"].origin == "fallback"
+    assert items["b"].origin == "fallback"
+
+
+def test_orchestrated_reaction_expires_from_ttl_store():
+    pool = FakePool({"a": json.dumps({"action": "idle", "expression": "neutral", "bubble": "ok", "duration_ms": 500})})
+    orch = make_orchestrator(pool, ttl_seconds=0)
+    batch = orch.react(event(["a"]))
+    assert orch.store.get_batch(batch.reaction_batch_id) == []

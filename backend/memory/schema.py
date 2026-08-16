@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS world_events (
     occurred_at TEXT NOT NULL,
     location_id TEXT,
     participants_json TEXT NOT NULL DEFAULT '[]',
+    observers_json TEXT NOT NULL DEFAULT '[]',
     truth_status TEXT NOT NULL DEFAULT 'unverified'
         CHECK (truth_status IN ('unverified', 'verified', 'disproven', 'retconned')),
     source_turn_id TEXT,

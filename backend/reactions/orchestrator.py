@@ -111,6 +111,14 @@ class ReactionOrchestrator:
     def _validated(self, batch: ReactionBatch, npc_id: str, payload: Any, origin: str) -> EphemeralReaction:
         if not isinstance(payload, dict) or set(payload) != {"action", "expression", "bubble", "duration_ms"}:
             raise ValueError("reaction output must contain exactly four keys")
+        if (
+            not isinstance(payload["action"], str)
+            or not isinstance(payload["expression"], str)
+            or not isinstance(payload["bubble"], str)
+            or not isinstance(payload["duration_ms"], int)
+            or isinstance(payload["duration_ms"], bool)
+        ):
+            raise ValueError("reaction output has invalid field types")
         now = datetime.now(timezone.utc)
         return EphemeralReaction(
             reaction_id=f"rx_{uuid.uuid4().hex}", reaction_batch_id=batch.reaction_batch_id,

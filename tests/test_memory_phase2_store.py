@@ -209,6 +209,35 @@ def test_record_observation_enqueues_scoped_job(tmp_path: Path):
     assert observation.perceived_content == "The player said they saw a drone."
     assert observation.emotion == {"curiosity": 0.4}
     assert job.world_id == "world-a"
+
+
+def test_record_observation_persists_direct_observers_and_round_trips(tmp_path: Path):
+    store = MemoryStore(tmp_path / "memory.db", short_limit=5)
+    event, _, _ = store.record_observation(
+        world_id="world-a", npc_id="npc-a", observers=["npc-a", "npc-b"],
+        event_type="noise", acquisition_mode="observed", perceived_content="boom",
+    )
+    loaded = store.get_world_event("world-a", event.event_id)
+    assert event.observers == ["npc-a", "npc-b"]
+    assert loaded is not None and loaded.observers == ["npc-a", "npc-b"]
+
+
+def test_legacy_world_events_table_gets_observers_column(tmp_path: Path):
+    db = tmp_path / "legacy.db"
+    connection = sqlite3.connect(db)
+    connection.execute("""CREATE TABLE world_events (
+        event_id TEXT PRIMARY KEY, world_id TEXT NOT NULL, event_type TEXT NOT NULL,
+        content_json TEXT NOT NULL DEFAULT '{}', occurred_at TEXT NOT NULL,
+        location_id TEXT, participants_json TEXT NOT NULL DEFAULT '[]',
+        truth_status TEXT NOT NULL DEFAULT 'unverified', source_turn_id TEXT,
+        raw_message_ids_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL
+    )""")
+    connection.execute("INSERT INTO world_events(event_id, world_id, event_type, occurred_at, created_at) VALUES ('e','w','x','2026-01-01','2026-01-01')")
+    connection.commit(); connection.close()
+    store = MemoryStore(db, short_limit=5)
+    columns = {row[1] for row in sqlite3.connect(db).execute("PRAGMA table_info(world_events)")}
+    assert "observers_json" in columns
+    assert store.get_world_event("w", "e").observers == []
     assert job.observation_id == observation.observation_id
     assert job.status == "pending"
     assert job.attempt_count == 0

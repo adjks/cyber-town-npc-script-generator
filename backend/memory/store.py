@@ -205,6 +205,7 @@ class MemoryStore:
         occurred_at: str | None = None,
         location_id: str | None = None,
         participants: list[str] | None = None,
+        observers: list[str] | None = None,
         acquisition_mode: str,
         perceived_content: str,
         confidence: float = 1.0,
@@ -226,9 +227,9 @@ class MemoryStore:
                     (
                         event_id, world_id, event_type, content_json, occurred_at,
                         location_id, participants_json, source_turn_id,
-                        raw_message_ids_json, created_at
+                        observers_json, raw_message_ids_json, created_at
                     )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event_id,
@@ -239,6 +240,7 @@ class MemoryStore:
                     location_id,
                     self._dump_json(participants or []),
                     source_turn_id,
+                    self._dump_json(observers if observers is not None else [npc_id]),
                     self._dump_json(raw_message_ids or []),
                     created_at,
                 ),
@@ -862,6 +864,14 @@ class MemoryStore:
             connection.execute(
                 "ALTER TABLE memory_processing_jobs ADD COLUMN claimed_at TEXT"
             )
+        event_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(world_events)")
+        }
+        if "observers_json" not in event_columns:
+            connection.execute(
+                "ALTER TABLE world_events ADD COLUMN observers_json TEXT NOT NULL DEFAULT '[]'"
+            )
 
     @staticmethod
     def _dump_json(value: object) -> str:
@@ -880,6 +890,7 @@ class MemoryStore:
             occurred_at=row["occurred_at"],
             location_id=row["location_id"],
             participants=self._load_json(row["participants_json"]),
+            observers=self._load_json(row["observers_json"]) if "observers_json" in row.keys() else [],
             truth_status=row["truth_status"],
             source_turn_id=row["source_turn_id"],
             raw_message_ids=self._load_json(row["raw_message_ids_json"]),
