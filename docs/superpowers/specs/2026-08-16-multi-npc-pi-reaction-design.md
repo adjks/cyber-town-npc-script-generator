@@ -81,13 +81,13 @@ Pi 输出必须通过 Pydantic schema 校验。`action`、`expression` 为白名
 
 前端根据 `npc_id` 定位角色，播放动作与表情、展示对话气泡，并在 `duration_ms` 后移除。重连时，前端可通过 `GET /reaction-batches/{id}` 拉取尚未过期的 reaction。
 
-Reaction 仅保存在内存 TTL Store；服务重启后允许自然失效。
+Reaction 仅由内存 TTL 管理（reaction store + service batch purge）；服务重启后允许自然失效。
 
 ## 安全与可观测性
 
 - Reaction 不具有工具、位置写入、剧情写入或长期记忆写入权限。
 - 现有 memory hard filter 保持不变；不能因池化而共享 NPC 私有上下文。
-- 审计记录 batch、reaction、Pi/fallback 来源、耗时和安全错误类型；不得记录密钥或原始内部异常。
+- 审计记录 batch、world、npc、reaction、Pi/fallback 来源和安全错误类型；不得记录密钥、prompt 或 token。`duration_ms` 仅是前端展示时长，不是执行耗时；运行异常可能由日志记录 traceback，生产环境需配置日志脱敏。
 
 ## 实施状态
 
