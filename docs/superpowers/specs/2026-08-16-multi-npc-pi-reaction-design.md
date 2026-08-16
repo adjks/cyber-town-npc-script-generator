@@ -89,6 +89,10 @@ Reaction 仅保存在内存 TTL Store；服务重启后允许自然失效。
 - 现有 memory hard filter 保持不变；不能因池化而共享 NPC 私有上下文。
 - 审计记录 batch、reaction、Pi/fallback 来源、耗时和安全错误类型；不得记录密钥或原始内部异常。
 
+## 实施状态
+
+核心设计与后端触发/广播链路已实现；Task 6 的后端访问控制、token 生命周期和关闭流程 hardening，以及 Task 7 的 Godot WebSocket、短时动作/表情/气泡展示与断线恢复已完成。详细提交和验证记录见[实施计划](../plans/2026-08-16-multi-npc-pi-reactions.md)。Reaction 仍严格是内存 TTL 的临时视觉状态，不持久化剧情或世界状态。
+
 ## 验收标准
 
 - 一个事件的多个直接观察者可以并行获得 reaction。

@@ -8,6 +8,15 @@
 
 **Tech Stack:** Python、FastAPI WebSocket、asyncio、Pydantic、现有本地 Pi stdio JSON-RPC、pytest。
 
+## 实施状态（2026-08-17）
+
+Task 1–5 已在当前分支实现。以下两个后续任务也已完成，并以实际提交为准：
+
+- [x] **Task 6：后端 hardening、受限访问与生命周期收口。** 已完成。相关提交包括 `46c631a`（reaction lifecycle/client access hardening）、`96f2336`（fail-closed stream auth）、`e4fa890`（token expiry boundary）、`ee5baa0`（token signature validation）、`222f31d`（统一 token auth settings）、`7e793c8`（shutdown isolation）、`dac97f7`（future expiry）、`9963a7c`（batch lifecycle）及 `55b31f8`（scoped reaction context/trigger tests）。
+- [x] **Task 7：Godot reaction stream 接入。** 已完成。`d911a16` 接入 Godot NPC reaction stream；`ecd1287`、`d4c42db`、`926dc3f`、`d08626d`、`d14b9b6`、`64ef74d` 分别补强重连、生命周期、去重、恢复 generation 序列化与 harness 资源收尾。
+
+本次文档收尾验证：`python -m pytest tests/test_reaction_store.py tests/test_reaction_pool.py tests/test_reaction_orchestrator.py tests/test_reaction_api.py tests/test_task6_hardening.py tests/test_godot_frontend.py -q -p no:cacheprovider -k "not runtime_harness"` 收到 76 passed、1 deselected；另有 2 个测试因本机 pytest 临时目录 `C:\Users\30574\AppData\Local\Temp\pytest-of-30574` 权限不足而在 fixture setup 阶段报错，非实现断言失败。Godot runtime harness 需在具备临时目录权限的环境单独运行。
+
 ---
 
 ## 文件结构
