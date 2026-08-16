@@ -34,6 +34,13 @@ def _positive_int_or_default(name: str, default: int) -> int:
     return value
 
 
+def _positive_float_or_default(name: str, default: float) -> float:
+    value = float(_env_or_default(name, str(default)))
+    if value <= 0:
+        raise ValueError(f"{name} must be positive")
+    return value
+
+
 def _resolve_pi_agent_dir(backend_dir: Path, value: Optional[Path | str]) -> Path:
     default_dir = backend_dir / "pi_agent"
     candidate = Path(value) if value else default_dir
@@ -89,11 +96,13 @@ class Settings:
     memory_worker_lease_seconds: Optional[int] = None
     pi_reaction_pool_size: Optional[int] = None
     reaction_queue_max_size: Optional[int] = None
+    reaction_queue_wait_timeout_seconds: Optional[float] = None
     reaction_task_timeout_seconds: Optional[int] = None
     reaction_ttl_seconds: Optional[int] = None
     reaction_fallback_enabled: Optional[bool] = None
     reaction_stream_secret: Optional[str] = None
     reaction_stream_token_ttl_seconds: Optional[int] = None
+    reaction_client_api_key: Optional[str] = None
 
     def __post_init__(self) -> None:
         self.backend_dir = Path(self.backend_dir)
@@ -164,6 +173,12 @@ class Settings:
             self.reaction_queue_max_size = _positive_int_or_default("REACTION_QUEUE_MAX_SIZE", 32)
         elif self.reaction_queue_max_size <= 0:
             raise ValueError("REACTION_QUEUE_MAX_SIZE must be positive")
+        if self.reaction_queue_wait_timeout_seconds is None:
+            self.reaction_queue_wait_timeout_seconds = _positive_float_or_default(
+                "REACTION_QUEUE_WAIT_TIMEOUT_SECONDS", 0.25
+            )
+        elif self.reaction_queue_wait_timeout_seconds <= 0:
+            raise ValueError("REACTION_QUEUE_WAIT_TIMEOUT_SECONDS must be positive")
         if self.reaction_task_timeout_seconds is None:
             self.reaction_task_timeout_seconds = _positive_int_or_default(
                 "REACTION_TASK_TIMEOUT_SECONDS", 8
@@ -180,6 +195,8 @@ class Settings:
             self.reaction_stream_secret = os.getenv("REACTION_STREAM_SECRET", "")
         if self.reaction_stream_token_ttl_seconds is None:
             self.reaction_stream_token_ttl_seconds = _positive_int_or_default("REACTION_STREAM_TOKEN_TTL_SECONDS", 60)
+        if self.reaction_client_api_key is None:
+            self.reaction_client_api_key = os.getenv("REACTION_CLIENT_API_KEY", "")
 
     @property
     def data_path(self) -> Path:

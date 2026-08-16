@@ -4,6 +4,7 @@ import json
 import logging
 import uuid
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -31,6 +32,7 @@ class ReactionOrchestrator:
         blackboard_provider: Callable[..., Any],
         memory_provider: Callable[..., Any],
         queue_max_size: int = 32,
+        queue_wait_timeout_seconds: float = 0.25,
         task_timeout_seconds: float = 8,
         ttl_seconds: float = 6,
         fallback_enabled: bool = True,
@@ -43,6 +45,7 @@ class ReactionOrchestrator:
         self.blackboard_provider = blackboard_provider
         self.memory_provider = memory_provider
         self.queue_max_size = max(0, queue_max_size)
+        self.queue_wait_timeout_seconds = max(0.0, queue_wait_timeout_seconds)
         self.task_timeout_seconds = max(0.0, task_timeout_seconds)
         self.ttl_seconds = max(0.0, ttl_seconds)
         self.fallback_enabled = fallback_enabled
@@ -52,6 +55,8 @@ class ReactionOrchestrator:
         self._capacity = threading.BoundedSemaphore(max(1, pool_size + self.queue_max_size))
         self._closed = False
         self._state_lock = threading.Lock()
+        self._active_futures: set[Any] = set()
+        self._active_condition = threading.Condition(self._state_lock)
 
     def react(self, event: WorldEvent, batch: ReactionBatch | None = None) -> ReactionBatch:
         with self._state_lock:
@@ -69,14 +74,21 @@ class ReactionOrchestrator:
         # receive fallback immediately and cannot consume worker capacity.
         accepted = []
         for npc_id in observers:
-            if self._capacity.acquire(blocking=False):
+            if self._capacity.acquire(timeout=self.queue_wait_timeout_seconds):
                 accepted.append(npc_id)
             else:
                 self._fallback_put(batch, npc_id)
         futures = {}
         for npc_id in accepted:
             future = self._executor.submit(self._run_one, batch, event, npc_id)
-            future.add_done_callback(lambda _future: self._capacity.release())
+            with self._active_condition:
+                self._active_futures.add(future)
+            def _finished(done_future, *, capacity=self._capacity):
+                capacity.release()
+                with self._active_condition:
+                    self._active_futures.discard(done_future)
+                    self._active_condition.notify_all()
+            future.add_done_callback(_finished)
             futures[future] = npc_id
         if not futures:
             completed = self._completed(batch)
@@ -199,6 +211,22 @@ class ReactionOrchestrator:
                 return
             self._closed = True
         self._executor.shutdown(wait=False, cancel_futures=True)
+
+    @property
+    def active_count(self) -> int:
+        with self._active_condition:
+            return len(self._active_futures)
+
+    def drain(self, timeout: float | None = None) -> bool:
+        """Wait for submitted work to finish; running RPCs release clients in finally."""
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        with self._active_condition:
+            while self._active_futures:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    return False
+                self._active_condition.wait(remaining)
+            return True
 
     shutdown = close
 

@@ -4,9 +4,11 @@ from contextlib import asynccontextmanager
 import logging
 import sys
 import threading
+import hmac
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Header
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_ROOT.parent
@@ -147,6 +149,23 @@ def create_app(service=None) -> FastAPI:
             raise HTTPException(status_code=404, detail="World event not found")
         background_tasks.add_task(_run_reaction_batch_after_response, service, event_id, world_id)
         return {"batch": batch.model_dump(mode="json"), "status": batch.status}
+
+    @app.post("/reaction-access/{world_id}")
+    def reaction_access(world_id: str, x_reaction_client_key: str | None = Header(default=None)):
+        service = current_service()
+        service_settings = getattr(service, "settings", app.state.settings)
+        configured_key = getattr(service_settings, "reaction_client_api_key", "") or ""
+        if not configured_key:
+            raise HTTPException(status_code=503, detail="Reaction access is not configured")
+        if not x_reaction_client_key or not hmac.compare_digest(x_reaction_client_key, configured_key):
+            raise HTTPException(status_code=403, detail="Invalid reaction client key")
+        ttl = int(getattr(service_settings, "reaction_stream_token_ttl_seconds", 60))
+        try:
+            token = service.world_token(world_id)
+        except (ValueError, AttributeError):
+            raise HTTPException(status_code=503, detail="Reaction access is unavailable")
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+        return {"world_token": token, "expires_at": expires_at.isoformat()}
 
     return app
 

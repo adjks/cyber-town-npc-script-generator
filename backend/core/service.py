@@ -86,6 +86,7 @@ class NPCService:
         self.reaction_batches = {}
         self._reaction_batches_by_event = {}
         self._reaction_pending = {}
+        self._reaction_observations = {}
         self.dialogue_logger = DialogueLogger(settings.logs_dir)
         self.audit_logger = AuditLogger(settings.logs_dir)
         self.state_manager = TownStateManager(
@@ -233,6 +234,7 @@ class NPCService:
                 blackboard_provider=self._reaction_blackboard,
                 memory_provider=self._reaction_memory,
                 queue_max_size=self.settings.reaction_queue_max_size,
+                queue_wait_timeout_seconds=getattr(self.settings, "reaction_queue_wait_timeout_seconds", 0.25),
                 task_timeout_seconds=self.settings.reaction_task_timeout_seconds,
                 ttl_seconds=self.settings.reaction_ttl_seconds,
                 fallback_enabled=self.settings.reaction_fallback_enabled,
@@ -240,8 +242,15 @@ class NPCService:
             )
 
     def _reaction_observation(self, world_id: str, npc_id: str, event_id: str):
-        observation = getattr(self, "_reaction_observations", {}).get((world_id, event_id, npc_id))
+        with self._runtime_lock:
+            observation = getattr(self, "_reaction_observations", {}).get((world_id, event_id, npc_id))
         return observation or {}
+
+    def _clear_reaction_observations(self, world_id: str, event_id: str) -> None:
+        with self._runtime_lock:
+            observations = getattr(self, "_reaction_observations", {})
+            for key in [key for key in observations if key[:2] == (world_id, event_id)]:
+                observations.pop(key, None)
 
     def _reaction_blackboard(self, world_id: str, npc_id: str) -> dict[str, Any]:
         board = self.memory_store.get_scene_blackboard(world_id, npc_id)
@@ -317,6 +326,7 @@ class NPCService:
             with self._runtime_lock:
                 self.reaction_batches[completed.reaction_batch_id] = completed
                 self._reaction_batches_by_event[key] = completed
+                self._clear_reaction_observations(world_id, event_id)
             self._audit_reaction("batch_terminal", completed)
         except Exception as exc:
             logger.exception("Reaction batch failed: event_id=%s", event_id)
@@ -327,6 +337,7 @@ class NPCService:
             with self._runtime_lock:
                 self.reaction_batches[batch.reaction_batch_id] = failed
                 self._reaction_batches_by_event[key] = failed
+                self._clear_reaction_observations(world_id, event_id)
             self._on_reaction_event("reaction.batch.completed", failed)
             self._audit_reaction("batch_terminal", failed, error_type=type(exc).__name__)
 
@@ -341,6 +352,7 @@ class NPCService:
                 if batch.reaction_batch_id in expired_ids or batch.expires_at <= current:
                     self._reaction_batches_by_event.pop(key, None)
                     self._reaction_pending.pop(key, None)
+                    self._clear_reaction_observations(*key)
 
     def _audit_reaction(self, event: str, batch: Any, *, error_type: str | None = None, reaction: Any | None = None) -> None:
         payload = {"event": event, "reaction_batch_id": batch.reaction_batch_id, "world_id": batch.world_id,
