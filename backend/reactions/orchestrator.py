@@ -31,6 +31,7 @@ class ReactionOrchestrator:
         task_timeout_seconds: float = 8,
         ttl_seconds: float = 6,
         fallback_enabled: bool = True,
+        event_sink: Callable[[str, ReactionBatch, EphemeralReaction | None], None] | None = None,
     ) -> None:
         self.pool = pool
         self.store = store
@@ -42,6 +43,7 @@ class ReactionOrchestrator:
         self.task_timeout_seconds = max(0.0, task_timeout_seconds)
         self.ttl_seconds = max(0.0, ttl_seconds)
         self.fallback_enabled = fallback_enabled
+        self.event_sink = event_sink
         pool_size = int(getattr(pool, "size", 1))
         self._executor = ThreadPoolExecutor(max_workers=max(1, pool_size), thread_name_prefix="reaction")
         self._capacity = threading.BoundedSemaphore(max(1, pool_size + self.queue_max_size))
@@ -59,8 +61,11 @@ class ReactionOrchestrator:
             source_event_id=event.event_id,
             observer_npc_ids=observers,
         )
+        self._emit("reaction.batch.started", batch)
         if not observers:
-            return batch.model_copy(update={"status": "completed"})
+            completed = batch.model_copy(update={"status": "completed"})
+            self._emit("reaction.batch.completed", completed)
+            return completed
 
         # A bounded executor is the explicit queue boundary. Items beyond it
         # receive fallback immediately and cannot consume worker capacity.
@@ -76,19 +81,23 @@ class ReactionOrchestrator:
             future.add_done_callback(lambda _future: self._capacity.release())
             futures[future] = npc_id
         if not futures:
-            return batch.model_copy(update={"status": "completed"})
+            completed = batch.model_copy(update={"status": "completed"})
+            self._emit("reaction.batch.completed", completed)
+            return completed
         done, pending = wait(futures, timeout=self.task_timeout_seconds)
         for future in done:
             npc_id = futures[future]
             try:
-                self._put(future.result())
+                self._put(future.result(), batch)
             except Exception:
                 self._fallback_put(batch, npc_id)
         for future in pending:
             npc_id = futures[future]
             future.cancel()
             self._fallback_put(batch, npc_id)
-        return batch.model_copy(update={"status": "completed"})
+        completed = batch.model_copy(update={"status": "completed"})
+        self._emit("reaction.batch.completed", completed)
+        return completed
 
     def _run_one(self, batch: ReactionBatch, event: WorldEvent, npc_id: str) -> EphemeralReaction:
         client = None
@@ -149,10 +158,21 @@ class ReactionOrchestrator:
 
     def _fallback_put(self, batch: ReactionBatch, npc_id: str) -> None:
         if self.fallback_enabled:
-            self._put(self._fallback(batch, npc_id))
+            self._put(self._fallback(batch, npc_id), batch)
 
-    def _put(self, reaction: EphemeralReaction) -> None:
+    def _put(self, reaction: EphemeralReaction, batch: ReactionBatch | None = None) -> None:
         self.store.put(reaction)
+        if batch is None:
+            return
+        self._emit(
+            "reaction.fallback" if reaction.origin == "fallback" else "reaction.ready",
+            batch,
+            reaction,
+        )
+
+    def _emit(self, event_type: str, batch: ReactionBatch, reaction: EphemeralReaction | None = None) -> None:
+        if self.event_sink is not None:
+            self.event_sink(event_type, batch, reaction)
 
     def close(self) -> None:
         with self._state_lock:

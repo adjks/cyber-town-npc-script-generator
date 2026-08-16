@@ -18,8 +18,8 @@ class ReactionEvent(BaseModel):
     type: Literal[
         "reaction.batch.started", "reaction.ready", "reaction.fallback", "reaction.batch.completed"
     ]
-    world_id: str | None = None
-    reaction_batch_id: str | None = None
+    world_id: str
+    reaction_batch_id: str
     batch: ReactionBatch | None = None
     reaction: EphemeralReaction | None = None
 
@@ -28,12 +28,19 @@ class ReactionEvent(BaseModel):
         if self.type in {"reaction.batch.started", "reaction.batch.completed"}:
             if self.batch is None or self.reaction is not None:
                 raise ValueError("batch events require only batch payload")
+            expected_status = "running" if self.type.endswith("started") else "completed"
+            if self.batch.status != expected_status:
+                raise ValueError("batch status does not match event type")
+            if self.batch.world_id != self.world_id or self.batch.reaction_batch_id != self.reaction_batch_id:
+                raise ValueError("batch identity does not match event")
         else:
             if self.reaction is None or self.batch is not None:
                 raise ValueError("reaction events require only reaction payload")
             expected = "fallback" if self.type == "reaction.fallback" else "pi"
             if self.reaction.origin != expected:
                 raise ValueError("reaction origin does not match event type")
+            if self.reaction.reaction_batch_id != self.reaction_batch_id:
+                raise ValueError("reaction batch does not match event")
         return self
 
 

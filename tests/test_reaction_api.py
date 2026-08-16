@@ -91,8 +91,8 @@ def test_reaction_event_requires_typed_payload_and_matching_origin():
     from backend.reactions.broker import ReactionEvent
     batch = ReactionBatch(reaction_batch_id="rb-1", world_id="world-1", source_event_id="evt")
     item = reaction()
-    assert ReactionEvent(type="reaction.batch.started", world_id="world-1", batch=batch).model_dump(mode="json")["batch"]["reaction_batch_id"] == "rb-1"
-    assert ReactionEvent(type="reaction.ready", world_id="world-1", reaction=item).reaction is item
+    assert ReactionEvent(type="reaction.batch.started", world_id="world-1", reaction_batch_id="rb-1", batch=batch).model_dump(mode="json")["batch"]["reaction_batch_id"] == "rb-1"
+    assert ReactionEvent(type="reaction.ready", world_id="world-1", reaction_batch_id="rb-1", reaction=item).reaction is item
     import pytest
     with pytest.raises(ValueError):
         ReactionEvent(type="reaction.ready", world_id="world-1", reaction={"secret": "x"})
@@ -102,6 +102,12 @@ def test_reaction_event_requires_typed_payload_and_matching_origin():
         ReactionEvent(type="reaction.batch.started", world_id="world-1")
     with pytest.raises(ValueError):
         ReactionEvent(type="reaction.batch.started", world_id="world-1", batch=batch, reaction=item)
+    with pytest.raises(ValueError):
+        ReactionEvent(type="reaction.batch.started", world_id="world-2", reaction_batch_id="rb-1", batch=batch)
+    with pytest.raises(ValueError):
+        ReactionEvent(type="reaction.batch.started", world_id="world-1", reaction_batch_id="wrong", batch=batch)
+    with pytest.raises(ValueError):
+        ReactionEvent(type="reaction.batch.completed", world_id="world-1", reaction_batch_id="rb-1", batch=batch)
 
 
 def test_query_does_not_initialize_reaction_components():
@@ -119,6 +125,29 @@ def test_query_does_not_initialize_reaction_components():
     with TestClient(app) as client:
         assert client.get("/reaction-batches/rb-1", params={"world_id": "world-1"}).status_code == 200
     assert calls == []
+
+
+def test_orchestrator_event_sink_emits_lifecycle_in_order():
+    import json
+    from backend.reactions.orchestrator import ReactionOrchestrator
+    from backend.reactions.store import EphemeralReactionStore
+    from backend.memory.phase2_models import WorldEvent
+    events = []
+    class Pool:
+        size = 1
+        def acquire(self, timeout=None): return self
+        def release(self, client): pass
+        def generate(self, prompt): return json.dumps({"action": "nod", "expression": "happy", "bubble": "ok", "duration_ms": 500})
+    orch = ReactionOrchestrator(pool=Pool(), store=EphemeralReactionStore(),
+        persona_provider=lambda n: {"npc_id": n}, observation_provider=lambda *a: {},
+        blackboard_provider=lambda *a: {}, memory_provider=lambda *a: [],
+        event_sink=lambda kind, batch, reaction=None: events.append((kind, batch, reaction)))
+    event = WorldEvent(event_id="evt", world_id="world-1", event_type="noise", occurred_at="2026-01-01T00:00:00Z", created_at="2026-01-01T00:00:00Z", content={}, observers=["npc-1"])
+    batch = orch.react(event)
+    assert [kind for kind, _, _ in events] == ["reaction.batch.started", "reaction.ready", "reaction.batch.completed"]
+    assert events[0][1].status == "running"
+    assert events[-1][1].status == "completed"
+    assert events[1][2].reaction_batch_id == batch.reaction_batch_id
 
 
 def test_service_close_stops_orchestrator_before_pool(monkeypatch):

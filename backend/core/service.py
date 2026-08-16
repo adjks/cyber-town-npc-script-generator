@@ -217,6 +217,7 @@ class NPCService:
                 task_timeout_seconds=self.settings.reaction_task_timeout_seconds,
                 ttl_seconds=self.settings.reaction_ttl_seconds,
                 fallback_enabled=self.settings.reaction_fallback_enabled,
+                event_sink=self._on_reaction_event,
             )
 
     @property
@@ -236,35 +237,21 @@ class NPCService:
         return self._orchestrator
 
     def react(self, event: Any):
-        """Run an observer reaction and stream only validated public results."""
+        """Run an observer reaction; orchestrator emits lifecycle events."""
         self._ensure_reactions()
         batch = self._orchestrator.react(event)
         self.reaction_batches[batch.reaction_batch_id] = batch
-        self.broker.broadcast_from_thread(
-            event.world_id,
-            {"type": "reaction.batch.started", "world_id": event.world_id,
-             "batch": batch.model_dump(mode="json")},
-        )
-        for item in self._reaction_store.get_batch(batch.reaction_batch_id):
-            self.broker.broadcast_from_thread(
-                event.world_id,
-                {
-                    "type": "reaction.fallback" if item.origin == "fallback" else "reaction.ready",
-                    "world_id": event.world_id,
-                    "reaction_batch_id": batch.reaction_batch_id,
-                    "reaction": item.model_dump(mode="json"),
-                },
-            )
-        self.broker.broadcast_from_thread(
-            event.world_id,
-            {
-                "type": "reaction.batch.completed",
-                "world_id": event.world_id,
-                "reaction_batch_id": batch.reaction_batch_id,
-                "batch": batch.model_dump(mode="json"),
-            },
-        )
         return batch
+
+    def _on_reaction_event(self, event_type: str, batch: Any, reaction: Any = None) -> None:
+        payload = {
+            "type": event_type,
+            "world_id": batch.world_id,
+            "reaction_batch_id": batch.reaction_batch_id,
+            "batch": batch.model_dump(mode="json") if event_type.startswith("reaction.batch.") else None,
+            "reaction": reaction.model_dump(mode="json") if reaction is not None else None,
+        }
+        self.broker.broadcast_from_thread(batch.world_id, payload)
 
     def close(self) -> None:
         with self._runtime_lock:
