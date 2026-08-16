@@ -287,3 +287,16 @@ def test_service_memories_prioritize_phase_two_atoms_when_enabled():
     assert memories[0]["visibility_scope"] == "private_memory"
     assert memories[0]["lifecycle_status"] == "active"
     assert memories[1]["record_kind"] == "legacy"
+
+
+def test_service_world_token_uses_configured_ttl(monkeypatch):
+    service = NPCService.__new__(NPCService)
+    service.settings = Settings(
+        backend_dir=TEST_BACKEND_DIR,
+        reaction_stream_secret="review-secret",
+        reaction_stream_token_ttl_seconds=10,
+    )
+    token = service.world_token("world-1", now=100)
+    from backend.reactions.broker import ReactionBroker
+    assert ReactionBroker.verify_world_token("review-secret", "world-1", token, now=109)
+    assert not ReactionBroker.verify_world_token("review-secret", "world-1", token, now=110)

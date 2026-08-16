@@ -230,3 +230,18 @@ def test_settings_preserves_falsy_constructor_overrides(monkeypatch, tmp_path: P
     assert settings.qdrant_collection == ""
     assert settings.short_memory_limit == 0
     assert settings.status_refresh_seconds == 0
+
+
+def test_reaction_stream_auth_defaults_fail_closed(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("REACTION_STREAM_SECRET", raising=False)
+    settings = Settings(backend_dir=tmp_path)
+    assert settings.reaction_stream_secret == ""
+    assert settings.reaction_stream_token_ttl_seconds == 60
+
+
+def test_reaction_stream_auth_reads_secret_and_ttl(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("REACTION_STREAM_SECRET", "review-secret")
+    monkeypatch.setenv("REACTION_STREAM_TOKEN_TTL_SECONDS", "17")
+    settings = Settings(backend_dir=tmp_path)
+    assert settings.reaction_stream_secret == "review-secret"
+    assert settings.reaction_stream_token_ttl_seconds == 17

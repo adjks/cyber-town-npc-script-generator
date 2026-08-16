@@ -12,6 +12,12 @@ from backend.reactions.models import EphemeralReaction, ReactionBatch
 from backend.reactions.store import EphemeralReactionStore
 
 
+def configured_app(service=None):
+    app = create_app(service)
+    app.state.settings.reaction_stream_secret = "review-only-secret"
+    return app
+
+
 def reaction(batch_id="rb-1", world_id="world-1", expires_at=None):
     return EphemeralReaction(
         reaction_id="rx-1", reaction_batch_id=batch_id, npc_id="npc-1",
@@ -32,7 +38,7 @@ def fake_service(batch, item):
 
 
 def test_websocket_receives_validated_event_and_worlds_are_isolated():
-    app = create_app()
+    app = configured_app()
     with TestClient(app) as client:
         token1 = __import__('backend.reactions.broker', fromlist=['ReactionBroker']).ReactionBroker.world_token(app.state.settings.reaction_stream_secret, "world-1")
         token2 = __import__('backend.reactions.broker', fromlist=['ReactionBroker']).ReactionBroker.world_token(app.state.settings.reaction_stream_secret, "world-2")
@@ -46,7 +52,7 @@ def test_websocket_receives_validated_event_and_worlds_are_isolated():
 
 
 def test_websocket_invalid_event_is_not_exposed_to_client():
-    app = create_app()
+    app = configured_app()
     with TestClient(app) as client:
         token = __import__('backend.reactions.broker', fromlist=['ReactionBroker']).ReactionBroker.world_token(app.state.settings.reaction_stream_secret, "world-1")
         with client.websocket_connect(f"/ws/reactions/world-1?token={token}") as socket:
@@ -60,7 +66,7 @@ def test_reaction_batch_query_enforces_world_and_ttl():
     batch = ReactionBatch(reaction_batch_id="rb-1", world_id="world-1", source_event_id="evt")
     item = reaction()
     service = fake_service(batch, item)
-    app = create_app(service)
+    app = configured_app(service)
     with TestClient(app) as client:
         token = __import__('backend.reactions.broker', fromlist=['ReactionBroker']).ReactionBroker.world_token(app.state.settings.reaction_stream_secret, "world-1")
         response = client.get("/reaction-batches/rb-1", params={"world_id": "world-1", "token": token})
@@ -69,7 +75,7 @@ def test_reaction_batch_query_enforces_world_and_ttl():
         assert client.get("/reaction-batches/rb-1", params={"world_id": "world-2", "token": token}).status_code == 403
 
     expired = reaction(expires_at=datetime.now(timezone.utc) - timedelta(seconds=1))
-    app = create_app(fake_service(batch, expired))
+    app = configured_app(fake_service(batch, expired))
     with TestClient(app) as client:
         assert client.get("/reaction-batches/rb-1", params={"world_id": "world-1", "token": token}).json()["reactions"] == []
 
@@ -125,7 +131,7 @@ def test_query_does_not_initialize_reaction_components():
         def reaction_store(self):
             calls.append("store")
             raise AssertionError("query initialized reaction store")
-    app = create_app(LazyService())
+    app = configured_app(LazyService())
     with TestClient(app) as client:
         from backend.reactions.broker import ReactionBroker
         token = ReactionBroker.world_token(app.state.settings.reaction_stream_secret, "world-1")
