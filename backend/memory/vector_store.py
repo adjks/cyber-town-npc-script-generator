@@ -79,6 +79,49 @@ class VectorMemoryStore:
                         "epistemic_status": epistemic_status,
                         "confidence": confidence,
                         "lifecycle_status": lifecycle_status,
+                        "record_kind": "legacy",
+                        "text": text,
+                    },
+                )
+            ],
+            wait=True,
+        )
+
+    def upsert_phase2_record(
+        self,
+        *,
+        memory_id: str,
+        world_id: str,
+        npc_id: str,
+        text: str,
+        record_kind: str,
+        memory_type: str,
+        visibility_scope: str = "private_memory",
+        epistemic_status: str = "experienced",
+        confidence: float = 0.6,
+        importance: float = 0.0,
+        lifecycle_status: str = "active",
+        source_event_id: str | None = None,
+    ) -> None:
+        self.client.upsert(
+            collection_name=self.collection_name,
+            points=[
+                models.PointStruct(
+                    id=self._point_id(world_id, npc_id, memory_id),
+                    vector=self.embedding_provider.embed(text),
+                    payload={
+                        "memory_id": memory_id,
+                        "player_id": world_id,
+                        "npc_id": npc_id,
+                        "world_id": world_id,
+                        "visibility_scope": visibility_scope,
+                        "epistemic_status": epistemic_status,
+                        "confidence": confidence,
+                        "importance": importance,
+                        "lifecycle_status": lifecycle_status,
+                        "record_kind": record_kind,
+                        "memory_type": memory_type,
+                        "source_event_id": source_event_id,
                         "text": text,
                     },
                 )
@@ -192,6 +235,7 @@ class VectorMemoryStore:
                     "epistemic_status": "experienced",
                     "confidence": 0.6,
                     "lifecycle_status": "active",
+                    "record_kind": "legacy",
                 }
                 if "player_id" in payload:
                     backfill["world_id"] = payload["player_id"]

@@ -14,6 +14,7 @@ from backend.memory.phase2_models import (
     MemoryAtom,
     MemoryProcessingJob,
     NPCObservation,
+    PerspectiveScene,
     WorldEvent,
 )
 from backend.memory.schema import SCHEMA_SQL
@@ -313,6 +314,40 @@ class MemoryStore:
             return None
         return self._row_to_observation(row)
 
+    def get_observation_for_job(
+        self, world_id: str, observation_id: str
+    ) -> NPCObservation | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT *
+                FROM npc_observations
+                WHERE world_id = ?
+                  AND observation_id = ?
+                """,
+                (world_id, observation_id),
+            ).fetchone()
+
+        if row is None:
+            return None
+        return self._row_to_observation(row)
+
+    def get_world_event(self, world_id: str, event_id: str) -> WorldEvent | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT *
+                FROM world_events
+                WHERE world_id = ?
+                  AND event_id = ?
+                """,
+                (world_id, event_id),
+            ).fetchone()
+
+        if row is None:
+            return None
+        return self._row_to_world_event(row)
+
     def get_job(self, job_id: str) -> MemoryProcessingJob | None:
         with self._connect() as connection:
             row = connection.execute(
@@ -519,6 +554,157 @@ class MemoryStore:
             ).fetchone()
         return self._row_to_atom(row)
 
+    def list_active_atoms(self, world_id: str, npc_id: str) -> list[MemoryAtom]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM memory_atoms
+                WHERE world_id = ?
+                  AND npc_id = ?
+                  AND lifecycle_status = 'active'
+                ORDER BY created_at ASC, memory_id ASC
+                """,
+                (world_id, npc_id),
+            ).fetchall()
+
+        return [self._row_to_atom(row) for row in rows]
+
+    def get_open_scene(self, world_id: str, npc_id: str) -> PerspectiveScene | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT *
+                FROM perspective_scenes
+                WHERE world_id = ?
+                  AND npc_id = ?
+                  AND status = 'open'
+                ORDER BY started_at DESC, created_at DESC
+                LIMIT 1
+                """,
+                (world_id, npc_id),
+            ).fetchone()
+
+        if row is None:
+            return None
+        return self._row_to_scene(row)
+
+    def list_closed_scenes(self, world_id: str, npc_id: str) -> list[PerspectiveScene]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM perspective_scenes
+                WHERE world_id = ?
+                  AND npc_id = ?
+                  AND status = 'closed'
+                ORDER BY ended_at ASC, created_at ASC
+                """,
+                (world_id, npc_id),
+            ).fetchall()
+
+        return [self._row_to_scene(row) for row in rows]
+
+    def append_atoms_to_open_scene(
+        self,
+        *,
+        world_id: str,
+        npc_id: str,
+        location_id: str | None,
+        atoms: list[MemoryAtom],
+        now: str,
+        max_atoms: int = 10,
+        idle_minutes: int = 30,
+    ) -> tuple[PerspectiveScene | None, list[PerspectiveScene]]:
+        if not atoms:
+            return self.get_open_scene(world_id, npc_id), []
+
+        timestamp = self._normalize_utc_timestamp(now)
+        closed_scenes: list[PerspectiveScene] = []
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            open_row = connection.execute(
+                """
+                SELECT *
+                FROM perspective_scenes
+                WHERE world_id = ?
+                  AND npc_id = ?
+                  AND status = 'open'
+                ORDER BY started_at DESC, created_at DESC
+                LIMIT 1
+                """,
+                (world_id, npc_id),
+            ).fetchone()
+
+            if open_row is not None and self._scene_should_close(
+                open_row,
+                location_id=location_id,
+                now=timestamp,
+                max_atoms=max_atoms,
+                idle_minutes=idle_minutes,
+            ):
+                closed_row = self._close_scene_row(connection, open_row["scene_id"], timestamp)
+                closed_scenes.append(self._row_to_scene(closed_row))
+                open_row = None
+
+            atom_ids = [atom.memory_id for atom in atoms]
+            atom_texts = [atom.content for atom in atoms]
+            if open_row is None:
+                scene_id = str(uuid4())
+                row = connection.execute(
+                    """
+                    INSERT INTO perspective_scenes
+                        (
+                            scene_id, world_id, npc_id, location_id, started_at,
+                            summary, evidence_memory_ids_json, status,
+                            created_at, updated_at
+                        )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+                    RETURNING *
+                    """,
+                    (
+                        scene_id,
+                        world_id,
+                        npc_id,
+                        location_id,
+                        timestamp,
+                        self._summarize_scene(atom_texts),
+                        self._dump_json(atom_ids),
+                        timestamp,
+                        timestamp,
+                    ),
+                ).fetchone()
+                return self._row_to_scene(row), closed_scenes
+
+            evidence_ids = self._load_json(open_row["evidence_memory_ids_json"])
+            merged_ids = list(dict.fromkeys([*evidence_ids, *atom_ids]))
+            summary = self._summarize_scene(
+                self._scene_summary_parts(open_row["summary"], atom_texts)
+            )
+            row = connection.execute(
+                """
+                UPDATE perspective_scenes
+                SET location_id = ?,
+                    summary = ?,
+                    evidence_memory_ids_json = ?,
+                    updated_at = ?
+                WHERE scene_id = ?
+                RETURNING *
+                """,
+                (
+                    open_row["location_id"] if open_row["location_id"] else location_id,
+                    summary,
+                    self._dump_json(merged_ids),
+                    timestamp,
+                    open_row["scene_id"],
+                ),
+            ).fetchone()
+            if len(merged_ids) >= max_atoms:
+                row = self._close_scene_row(connection, row["scene_id"], timestamp)
+                closed_scenes.append(self._row_to_scene(row))
+                return None, closed_scenes
+        return self._row_to_scene(row), closed_scenes
+
     @staticmethod
     def _utc_now() -> str:
         return datetime.now(UTC).replace(microsecond=0).isoformat()
@@ -627,6 +813,22 @@ class MemoryStore:
             updated_at=row["updated_at"],
         )
 
+    def _row_to_scene(self, row: sqlite3.Row) -> PerspectiveScene:
+        return PerspectiveScene(
+            scene_id=row["scene_id"],
+            world_id=row["world_id"],
+            npc_id=row["npc_id"],
+            location_id=row["location_id"],
+            started_at=row["started_at"],
+            ended_at=row["ended_at"],
+            summary=row["summary"],
+            unresolved_threads=self._load_json(row["unresolved_threads_json"]),
+            evidence_memory_ids=self._load_json(row["evidence_memory_ids_json"]),
+            status=row["status"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
     @staticmethod
     def _row_to_job(row: sqlite3.Row) -> MemoryProcessingJob:
         return MemoryProcessingJob(
@@ -656,3 +858,50 @@ class MemoryStore:
             and json.loads(row["emotion_json"]) == candidate.emotion
             and row["visibility_scope"] == candidate.visibility_scope
         )
+
+    @classmethod
+    def _scene_should_close(
+        cls,
+        row: sqlite3.Row,
+        *,
+        location_id: str | None,
+        now: str,
+        max_atoms: int,
+        idle_minutes: int,
+    ) -> bool:
+        evidence_ids = cls._load_json(row["evidence_memory_ids_json"])
+        if len(evidence_ids) >= max_atoms:
+            return True
+        if row["location_id"] != location_id:
+            return True
+        updated_at = datetime.fromisoformat(row["updated_at"])
+        current_time = datetime.fromisoformat(now)
+        return (current_time - updated_at).total_seconds() >= idle_minutes * 60
+
+    @classmethod
+    def _close_scene_row(
+        cls,
+        connection: sqlite3.Connection,
+        scene_id: str,
+        ended_at: str,
+    ) -> sqlite3.Row:
+        return connection.execute(
+            """
+            UPDATE perspective_scenes
+            SET status = 'closed',
+                ended_at = ?,
+                updated_at = ?
+            WHERE scene_id = ?
+            RETURNING *
+            """,
+            (ended_at, ended_at, scene_id),
+        ).fetchone()
+
+    @staticmethod
+    def _summarize_scene(parts: list[str]) -> str:
+        summary = " ".join(part.strip() for part in parts if part.strip())
+        return summary[:500] if summary else "No salient memory."
+
+    @staticmethod
+    def _scene_summary_parts(existing_summary: str, atom_texts: list[str]) -> list[str]:
+        return [existing_summary, *atom_texts]

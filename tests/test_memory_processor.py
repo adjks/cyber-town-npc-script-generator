@@ -1,5 +1,10 @@
+from pathlib import Path
+
 from backend.memory.curator import RuleBasedMemoryCurator
 from backend.memory.phase2_models import NPCObservation
+from backend.memory.processor import MemoryProcessor
+from backend.memory.store import MemoryStore
+from backend.memory.vector_store import HashEmbeddingProvider, VectorMemoryStore
 
 
 def _observation(text: str) -> NPCObservation:
@@ -100,3 +105,204 @@ def test_rule_based_curator_detects_chinese_promises_without_word_boundary():
         "我答应明天带来电池",
         "还答应帮你修好无人机",
     ]
+
+
+def _build_stores(tmp_path: Path) -> tuple[MemoryStore, VectorMemoryStore]:
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    vector_store = VectorMemoryStore(
+        qdrant_path=tmp_path / "qdrant",
+        collection_name="test_memories",
+        embedding_provider=HashEmbeddingProvider(size=32),
+    )
+    return store, vector_store
+
+
+def test_processor_indexes_atom_and_updates_npc_scene(tmp_path: Path):
+    store, vector_store = _build_stores(tmp_path)
+    try:
+        event, _, job = store.record_observation(
+            world_id="world-a",
+            npc_id="SV001",
+            event_type="dialogue_turn",
+            location_id="kiosk",
+            acquisition_mode="heard",
+            source_actor_id="player-a",
+            perceived_content="Mira said the east bridge closes during neon storms.",
+            confidence=0.8,
+            emotion={"curiosity": 0.2},
+        )
+
+        processor = MemoryProcessor(store, vector_store, RuleBasedMemoryCurator())
+
+        assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:00:00Z") == 1
+        atoms = store.list_active_atoms("world-a", "SV001")
+        scene = store.get_open_scene("world-a", "SV001")
+
+        assert store.get_job(job.job_id).status == "completed"
+        assert len(atoms) == 1
+        assert scene is not None
+        assert scene.location_id == "kiosk"
+        assert scene.evidence_memory_ids == [atoms[0].memory_id]
+        results = vector_store.search_memories(
+            world_id="world-a",
+            npc_id="SV001",
+            query="bridge storms",
+            allowed_scopes={"private_memory"},
+        )
+        assert results[0]["record_kind"] == "atom"
+        assert results[0]["memory_type"] == "episodic"
+        assert results[0]["importance"] == 0.4
+        assert results[0]["source_event_id"] == event.event_id
+        assert (
+            vector_store.search_memories(
+                world_id="world-a",
+                npc_id="SV002",
+                query="bridge storms",
+                allowed_scopes={"private_memory"},
+            )
+            == []
+        )
+    finally:
+        vector_store.close()
+
+
+def test_processor_closes_scene_on_location_change_and_indexes_closed_scene(
+    tmp_path: Path,
+):
+    store, vector_store = _build_stores(tmp_path)
+    try:
+        store.record_observation(
+            world_id="world-a",
+            npc_id="SV001",
+            event_type="dialogue_turn",
+            location_id="kiosk",
+            acquisition_mode="heard",
+            perceived_content="Mira said the east bridge closes during neon storms.",
+        )
+        store.record_observation(
+            world_id="world-a",
+            npc_id="SV001",
+            event_type="dialogue_turn",
+            location_id="arcade",
+            acquisition_mode="heard",
+            perceived_content="Rin said the arcade opens after midnight.",
+        )
+
+        processor = MemoryProcessor(store, vector_store, RuleBasedMemoryCurator())
+        assert processor.drain_pending_jobs(max_jobs=2, now="2099-01-01T00:10:00Z") == 2
+
+        closed_scenes = store.list_closed_scenes("world-a", "SV001")
+        open_scene = store.get_open_scene("world-a", "SV001")
+
+        assert len(closed_scenes) == 1
+        assert closed_scenes[0].location_id == "kiosk"
+        assert closed_scenes[0].status == "closed"
+        assert open_scene is not None
+        assert open_scene.location_id == "arcade"
+        results = vector_store.search_memories(
+            world_id="world-a",
+            npc_id="SV001",
+            query="east bridge",
+            allowed_scopes={"private_memory"},
+        )
+        assert any(result["record_kind"] == "perspective_scene" for result in results)
+    finally:
+        vector_store.close()
+
+
+def test_processor_closes_scene_after_thirty_minutes_idle(tmp_path: Path):
+    store, vector_store = _build_stores(tmp_path)
+    try:
+        store.record_observation(
+            world_id="world-a",
+            npc_id="SV001",
+            event_type="dialogue_turn",
+            location_id="kiosk",
+            acquisition_mode="heard",
+            perceived_content="Mira said the east bridge closes during neon storms.",
+        )
+        store.record_observation(
+            world_id="world-a",
+            npc_id="SV001",
+            event_type="dialogue_turn",
+            location_id="kiosk",
+            acquisition_mode="heard",
+            perceived_content="Rin said the arcade opens after midnight.",
+        )
+
+        processor = MemoryProcessor(store, vector_store, RuleBasedMemoryCurator())
+        assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:00:00Z") == 1
+        assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:31:00Z") == 1
+
+        closed_scenes = store.list_closed_scenes("world-a", "SV001")
+        open_scene = store.get_open_scene("world-a", "SV001")
+
+        assert len(closed_scenes) == 1
+        assert len(closed_scenes[0].evidence_memory_ids) == 1
+        assert open_scene is not None
+        assert len(open_scene.evidence_memory_ids) == 1
+        results = vector_store.search_memories(
+            world_id="world-a",
+            npc_id="SV001",
+            query="east bridge",
+            allowed_scopes={"private_memory"},
+        )
+        assert any(result["record_kind"] == "perspective_scene" for result in results)
+    finally:
+        vector_store.close()
+
+
+def test_processor_closes_scene_after_ten_atoms(tmp_path: Path):
+    store, vector_store = _build_stores(tmp_path)
+    try:
+        for index in range(10):
+            store.record_observation(
+                world_id="world-a",
+                npc_id="SV001",
+                event_type="dialogue_turn",
+                location_id="kiosk",
+                acquisition_mode="heard",
+                perceived_content=f"Mira logged bridge closure detail number {index}.",
+            )
+
+        processor = MemoryProcessor(store, vector_store, RuleBasedMemoryCurator())
+
+        assert processor.drain_pending_jobs(max_jobs=10, now="2099-01-01T00:00:00Z") == 10
+
+        closed_scenes = store.list_closed_scenes("world-a", "SV001")
+
+        assert len(closed_scenes) == 1
+        assert len(closed_scenes[0].evidence_memory_ids) == 10
+        assert store.get_open_scene("world-a", "SV001") is None
+        results = vector_store.search_memories(
+            world_id="world-a",
+            npc_id="SV001",
+            query="closure detail",
+            allowed_scopes={"private_memory"},
+        )
+        assert any(result["record_kind"] == "perspective_scene" for result in results)
+    finally:
+        vector_store.close()
+
+
+def test_processor_retries_job_when_vector_indexing_fails(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    _, _, job = store.record_observation(
+        world_id="world-a",
+        npc_id="SV001",
+        event_type="dialogue_turn",
+        acquisition_mode="heard",
+        perceived_content="Mira said the east bridge closes during neon storms.",
+    )
+
+    class FailingVectorStore:
+        def upsert_phase2_record(self, **kwargs):
+            raise RuntimeError("vector down")
+
+    processor = MemoryProcessor(store, FailingVectorStore(), RuleBasedMemoryCurator())
+
+    assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:00:00Z") == 1
+    retried = store.get_job(job.job_id)
+    assert retried.status == "retryable"
+    assert retried.attempt_count == 1
+    assert retried.last_error == "vector down"
