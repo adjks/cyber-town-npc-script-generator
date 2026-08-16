@@ -191,13 +191,42 @@ def test_service_close_releases_runtime_lock_before_component_close():
     from backend.core.service import NPCService
     lock_seen = []
     class Orchestrator:
-        def close(self): lock_seen.append(service._runtime_lock.acquire(blocking=False)); service._runtime_lock.release()
+        def close(self):
+            acquired = service._runtime_lock.acquire(blocking=False); lock_seen.append(acquired)
+            if acquired: service._runtime_lock.release()
         def drain(self, timeout): return True
     class Pool:
-        def close(self): lock_seen.append(service._runtime_lock.acquire(blocking=False)); service._runtime_lock.release()
+        def close(self):
+            acquired = service._runtime_lock.acquire(blocking=False); lock_seen.append(acquired)
+            if acquired: service._runtime_lock.release()
     service = object.__new__(NPCService)
-    service._runtime_lock = threading.RLock(); service._closed = False; service._pi_client = None
+    service._runtime_lock = threading.Lock(); service._closed = False; service._pi_client = None
     service.settings = SimpleNamespace(reaction_task_timeout_seconds=0.1)
     service._orchestrator = Orchestrator(); service._reaction_pool = Pool(); service._broker = None
     service.close()
     assert lock_seen == [True, True]
+
+
+def test_service_aclose_closes_components_once_and_in_order():
+    import asyncio
+    from backend.core.service import NPCService
+    order = []
+    class Broker:
+        async def close(self): order.append("broker")
+    class Orchestrator:
+        def close(self): order.append("orchestrator")
+        def drain(self, timeout): order.append("drain"); return True
+    class Pool:
+        def close(self): order.append("pool")
+    class Pi:
+        def shutdown(self): order.append("pi")
+    service = object.__new__(NPCService)
+    service._runtime_lock = threading.Lock(); service._closed = False
+    service.settings = SimpleNamespace(reaction_task_timeout_seconds=0.1)
+    service._orchestrator = Orchestrator(); service._reaction_pool = Pool()
+    service._broker = Broker(); service._pi_client = Pi()
+    service._agent_runtime = object()
+    asyncio.run(service.aclose())
+    asyncio.run(service.aclose())
+    service.close()
+    assert order == ["broker", "orchestrator", "drain", "pool", "pi"]
