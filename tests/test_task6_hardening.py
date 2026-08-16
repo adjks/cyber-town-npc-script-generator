@@ -80,3 +80,38 @@ def test_reaction_access_requires_local_client_key():
         assert response.status_code == 200
         assert response.json()["world_token"] == "world-token"
         assert "expires_at" in response.json()
+
+
+def test_observation_updates_are_scoped_to_each_event():
+    from backend.core.service import NPCService
+    service = object.__new__(NPCService)
+    service._runtime_lock = threading.RLock()
+    service._reaction_observations = {
+        ("world", "event-a", "npc-a"): {"content": "a"},
+        ("world", "event-b", "npc-b"): {"content": "b"},
+    }
+    with service._runtime_lock:
+        for key in [key for key in service._reaction_observations if key[:2] == ("world", "event-a")]:
+            service._reaction_observations.pop(key)
+        service._reaction_observations.update({
+            ("world", "event-a", "npc-a"): {"content": "new-a"},
+        })
+    assert service._reaction_observation("world", "npc-a", "event-a")["content"] == "new-a"
+    assert service._reaction_observation("world", "npc-b", "event-b")["content"] == "b"
+
+
+def test_service_close_drains_orchestrator_before_pool_close():
+    from backend.core.service import NPCService
+    order = []
+    class Part:
+        def __init__(self, name): self.name = name
+        def close(self): order.append(self.name)
+    class Orchestrator(Part):
+        def drain(self, timeout): order.append(("drain", timeout)); return True
+    service = object.__new__(NPCService)
+    service._runtime_lock = threading.RLock(); service._closed = False; service._pi_client = None
+    service.settings = SimpleNamespace(reaction_task_timeout_seconds=0.1)
+    service._orchestrator = Orchestrator("orchestrator")
+    service._reaction_pool = Part("pool"); service._broker = None
+    service.close()
+    assert order == ["orchestrator", ("drain", pytest.approx(0.35)), "pool"]

@@ -286,9 +286,14 @@ class NPCService:
             existing = self._reaction_batches_by_event.get(key)
             if existing is not None and existing.status == "running":
                 return existing
-            self._reaction_observations = {
+            observations = getattr(self, "_reaction_observations", None)
+            if observations is None:
+                observations = self._reaction_observations = {}
+            for observation_key in [key for key in observations if key[:2] == (world_id, event_id)]:
+                observations.pop(observation_key, None)
+            observations.update({
                 (world_id, event_id, npc_id): by_npc[npc_id] for npc_id in observer_ids
-            }
+            })
             self._ensure_reactions()
             create_batch = getattr(self._orchestrator, "create_batch", None)
             if create_batch:
@@ -428,6 +433,11 @@ class NPCService:
             self._broker = None
             if orchestrator is not None:
                 orchestrator.close()
+                drain = getattr(orchestrator, "drain", None)
+                if drain is not None:
+                    timeout = float(getattr(self.settings, "reaction_task_timeout_seconds", 8)) + 0.25
+                    if not drain(timeout=timeout):
+                        logger.warning("Reaction orchestrator drain timed out; pool shutdown may retain leased clients")
             if pool is not None:
                 pool.close()
             if broker is not None:

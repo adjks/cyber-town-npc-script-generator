@@ -164,7 +164,11 @@ def create_app(service=None) -> FastAPI:
             token = service.world_token(world_id)
         except (ValueError, AttributeError):
             raise HTTPException(status_code=503, detail="Reaction access is unavailable")
-        expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+        try:
+            token_expiry = int(str(token).split(".", 1)[0])
+            expires_at = datetime.fromtimestamp(token_expiry, timezone.utc)
+        except (ValueError, TypeError, OverflowError):
+            expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
         return {"world_token": token, "expires_at": expires_at.isoformat()}
 
     return app
