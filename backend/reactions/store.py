@@ -38,14 +38,12 @@ class EphemeralReactionStore:
     def get_batch(self, reaction_batch_id: str) -> list[EphemeralReaction]:
         with self._lock:
             self._purge_expired()
-        return sorted(
-            [
+            snapshot = [
                 item
                 for item in self._items.values()
                 if item.reaction_batch_id == reaction_batch_id
-            ],
-            key=lambda item: (item.npc_id, item.reaction_id),
-        )
+            ]
+        return sorted(snapshot, key=lambda item: (item.npc_id, item.reaction_id))
 
     def delete(self, reaction_id: str) -> None:
         with self._lock:

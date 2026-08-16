@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
+import threading
 
 from backend.reactions.models import EphemeralReaction, ReactionBatch
 from backend.reactions.store import EphemeralReactionStore
@@ -100,3 +101,36 @@ def test_reaction_store_supports_concurrent_put_and_get():
         list(pool.map(put, range(20)))
         results = list(pool.map(store.get, [f"rx-{index}" for index in range(20)]))
     assert all(results)
+
+
+def test_batch_read_uses_complete_snapshot_while_put_overlaps():
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store = EphemeralReactionStore(clock=lambda: now)
+    store.put(make_reaction(reaction_id="first", npc_id="npc-1", expires_at=now.replace(second=1)))
+    entered = threading.Event()
+    release = threading.Event()
+
+    class PausingDict(dict):
+        def values(self):
+            iterator = super().values()
+            first = True
+            for item in iterator:
+                if first:
+                    first = False
+                    entered.set()
+                    assert release.wait(2)
+                yield item
+
+    store._items = PausingDict(store._items)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reader = pool.submit(store.get_batch, "batch-1")
+        assert entered.wait(2)
+        writer = pool.submit(
+            store.put,
+            make_reaction(reaction_id="second", npc_id="npc-2", expires_at=now.replace(second=1)),
+        )
+        release.set()
+        assert [item.reaction_id for item in reader.result()] == ["first"]
+        writer.result()
+    assert [item.reaction_id for item in store.get_batch("batch-1")] == ["first", "second"]
