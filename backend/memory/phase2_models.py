@@ -38,6 +38,7 @@ class WorldEvent(BaseModel):
     occurred_at: str
     location_id: str | None = None
     participants: list[str] = Field(default_factory=list)
+    observers: list[str] = Field(default_factory=list)
     truth_status: Literal["unverified", "verified", "disproven", "retconned"] = (
         "unverified"
     )

@@ -15,8 +15,9 @@ class PiAgentPool:
 
     ``client_factory`` is called with no arguments the first time each slot is
     leased.  Clients are retained by their slot and reused after release.
-    ``close`` shuts down every client that has been created, including clients
-    currently leased by callers; callers must not use a client after close.
+    ``close`` permanently closes the pool and shuts down idle clients. Clients
+    leased at close are shut down when their callers release them; callers must
+    not use a client after close.
     """
 
     def __init__(self, size: int, client_factory: Callable[[], Any]) -> None:
