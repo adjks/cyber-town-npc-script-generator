@@ -9,7 +9,7 @@
 ## 范围与约束
 
 - 仅处理 `WorldEvent.observers` 中的直接观察者。
-- 每个 NPC 使用独立 Pi Agent 进程和独立上下文。
+- 每个 NPC 使用独立 reaction 任务和独立上下文；任务租用固定上限的 `PiAgentPool` 槽位，并可复用本地 Pi 子进程。
 - Pi Agent 只读取该 NPC 的 Persona、Observation、受限 Scene Blackboard 和经既有 world/NPC/scope 过滤的记忆。
 - 沿用本地 Pi stdio JSON-RPC、loopback 模型端点和禁工具参数；不引入远程 Pi 服务。
 - 第一阶段不引入 Kubernetes。后续可将同一 Worker/Pool 接口部署到 K8s Deployment 并按队列指标扩缩容。
