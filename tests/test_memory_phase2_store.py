@@ -215,6 +215,26 @@ def test_record_observation_enqueues_scoped_job(tmp_path: Path):
     assert json.loads(row[2]) == ["msg-1"]
 
 
+def test_record_observation_stores_job_times_as_utc_iso_strings(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+
+    event, observation, job = store.record_observation(
+        world_id="world-a",
+        npc_id="SV001",
+        event_type="dialogue_turn",
+        acquisition_mode="heard",
+        perceived_content="A vendor mentioned a late delivery.",
+    )
+
+    assert "T" in event.occurred_at
+    assert event.occurred_at.endswith("+00:00")
+    assert event.created_at.endswith("+00:00")
+    assert observation.created_at.endswith("+00:00")
+    assert job.available_at.endswith("+00:00")
+    assert job.created_at.endswith("+00:00")
+    assert job.updated_at.endswith("+00:00")
+
+
 def test_claim_next_job_claims_oldest_available_once_and_skips_future_jobs(
     tmp_path: Path,
 ):
@@ -230,7 +250,11 @@ def test_claim_next_job_claims_oldest_available_once_and_skips_future_jobs(
             SET available_at = ?, created_at = ?
             WHERE job_id = ?
             """,
-            ("2099-01-01T00:00:00Z", "2026-08-16T00:00:00Z", future_job.job_id),
+            (
+                "2099-01-01T00:00:00+00:00",
+                "2026-08-16T00:00:00+00:00",
+                future_job.job_id,
+            ),
         )
         connection.execute(
             """
@@ -238,7 +262,11 @@ def test_claim_next_job_claims_oldest_available_once_and_skips_future_jobs(
             SET available_at = ?, created_at = ?
             WHERE job_id = ?
             """,
-            ("2026-08-16T00:00:00Z", "2026-08-16T00:00:00Z", older_job.job_id),
+            (
+                "2026-08-16T00:00:00+00:00",
+                "2026-08-16T00:00:00+00:00",
+                older_job.job_id,
+            ),
         )
         connection.execute(
             """
@@ -246,7 +274,11 @@ def test_claim_next_job_claims_oldest_available_once_and_skips_future_jobs(
             SET available_at = ?, created_at = ?
             WHERE job_id = ?
             """,
-            ("2026-08-16T00:00:00Z", "2026-08-16T00:00:01Z", newer_job.job_id),
+            (
+                "2026-08-16T00:00:00+00:00",
+                "2026-08-16T00:00:01+00:00",
+                newer_job.job_id,
+            ),
         )
 
     claimed = store.claim_next_job("2026-08-16T00:00:00Z")
@@ -262,16 +294,62 @@ def test_claim_next_job_claims_oldest_available_once_and_skips_future_jobs(
     assert store.get_job(future_job.job_id).status == "pending"
 
 
+def test_claim_next_job_does_not_claim_later_same_day_job(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    _, _, job = _record_sample_observation(store)
+
+    with store._connect() as connection:
+        connection.execute(
+            """
+            UPDATE memory_processing_jobs
+            SET available_at = ?
+            WHERE job_id = ?
+            """,
+            ("2026-08-16T23:59:00+00:00", job.job_id),
+        )
+
+    assert store.claim_next_job("2026-08-16T00:00:00+00:00") is None
+    assert store.get_job(job.job_id).status == "pending"
+
+
 def test_complete_job_marks_processing_job_completed(tmp_path: Path):
     store = MemoryStore(tmp_path / "town.db", short_limit=10)
     _, _, job = _record_sample_observation(store)
-    claimed = store.claim_next_job("2026-08-16T00:00:00Z")
+    claimed = store.claim_next_job("2099-01-01T00:00:00+00:00")
 
     assert claimed is not None
-    store.complete_job(job.job_id)
+    assert store.complete_job(job.job_id) is True
 
     completed = store.get_job(job.job_id)
     assert completed.status == "completed"
+    assert completed.last_error is None
+
+
+def test_pending_job_cannot_be_completed(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    _, _, job = _record_sample_observation(store)
+
+    assert store.complete_job(job.job_id) is False
+    assert store.get_job(job.job_id).status == "pending"
+
+
+def test_completed_job_cannot_be_retried_by_stale_worker(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    _, _, job = _record_sample_observation(store)
+    assert store.claim_next_job("2099-01-01T00:00:00+00:00") is not None
+    assert store.complete_job(job.job_id) is True
+
+    assert (
+        store.retry_job(
+            job.job_id,
+            "stale worker error",
+            "2026-08-16T00:00:00+00:00",
+        )
+        is False
+    )
+    completed = store.get_job(job.job_id)
+    assert completed.status == "completed"
+    assert completed.attempt_count == 0
     assert completed.last_error is None
 
 
@@ -282,17 +360,18 @@ def test_retry_job_becomes_failed_after_third_attempt_and_keeps_evidence(
     event, observation, job = _record_sample_observation(store)
 
     for attempt in range(3):
-        store.retry_job(
+        assert store.claim_next_job("2099-01-01T00:00:00+00:00") is not None
+        assert store.retry_job(
             job.job_id,
             f"vector down {attempt}",
-            "2099-01-01T00:00:00Z",
+            "2026-08-16T00:00:00+00:00",
             max_attempts=3,
-        )
+        ) is True
 
     failed = store.get_job(job.job_id)
     assert failed.status == "failed"
     assert failed.attempt_count == 3
-    assert failed.available_at == "2099-01-01T00:00:00Z"
+    assert failed.available_at == "2026-08-16T00:00:00+00:00"
     assert failed.last_error == "vector down 2"
     assert (
         store.get_observation("world-a", "SV001", observation.observation_id)

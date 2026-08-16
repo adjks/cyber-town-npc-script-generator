@@ -212,7 +212,8 @@ class MemoryStore:
         event_id = str(uuid4())
         observation_id = str(uuid4())
         job_id = str(uuid4())
-        event_time = occurred_at or self._utc_now()
+        created_at = self._utc_now()
+        event_time = self._normalize_utc_timestamp(occurred_at or created_at)
 
         with self._connect() as connection:
             connection.execute(
@@ -221,9 +222,9 @@ class MemoryStore:
                     (
                         event_id, world_id, event_type, content_json, occurred_at,
                         location_id, participants_json, source_turn_id,
-                        raw_message_ids_json
+                        raw_message_ids_json, created_at
                     )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event_id,
@@ -235,6 +236,7 @@ class MemoryStore:
                     self._dump_json(participants or []),
                     source_turn_id,
                     self._dump_json(raw_message_ids or []),
+                    created_at,
                 ),
             )
             connection.execute(
@@ -243,9 +245,9 @@ class MemoryStore:
                     (
                         observation_id, event_id, world_id, observer_npc_id,
                         acquisition_mode, source_actor_id, perceived_content,
-                        confidence, emotion_json
+                        confidence, emotion_json, created_at
                     )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     observation_id,
@@ -257,15 +259,19 @@ class MemoryStore:
                     perceived_content,
                     confidence,
                     self._dump_json(emotion or {}),
+                    created_at,
                 ),
             )
             connection.execute(
                 """
                 INSERT INTO memory_processing_jobs
-                    (job_id, world_id, observation_id)
-                VALUES (?, ?, ?)
+                    (
+                        job_id, world_id, observation_id, available_at,
+                        created_at, updated_at
+                    )
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (job_id, world_id, observation_id),
+                (job_id, world_id, observation_id, created_at, created_at, created_at),
             )
             event_row = connection.execute(
                 "SELECT * FROM world_events WHERE event_id = ?",
@@ -317,6 +323,8 @@ class MemoryStore:
         return self._row_to_job(row)
 
     def claim_next_job(self, now: str) -> MemoryProcessingJob | None:
+        claim_time = self._normalize_utc_timestamp(now)
+        updated_at = self._utc_now()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -328,7 +336,7 @@ class MemoryStore:
                 ORDER BY available_at ASC, created_at ASC
                 LIMIT 1
                 """,
-                (now,),
+                (claim_time,),
             ).fetchone()
             if row is None:
                 return None
@@ -336,30 +344,33 @@ class MemoryStore:
                 """
                 UPDATE memory_processing_jobs
                 SET status = 'processing',
-                    updated_at = CURRENT_TIMESTAMP
+                    updated_at = ?
                 WHERE job_id = ?
                   AND status IN ('pending', 'retryable')
                 RETURNING *
                 """,
-                (row["job_id"],),
+                (updated_at, row["job_id"]),
             ).fetchone()
 
         if claimed is None:
             return None
         return self._row_to_job(claimed)
 
-    def complete_job(self, job_id: str) -> None:
+    def complete_job(self, job_id: str) -> bool:
+        updated_at = self._utc_now()
         with self._connect() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 """
                 UPDATE memory_processing_jobs
                 SET status = 'completed',
                     last_error = NULL,
-                    updated_at = CURRENT_TIMESTAMP
+                    updated_at = ?
                 WHERE job_id = ?
+                  AND status = 'processing'
                 """,
-                (job_id,),
+                (updated_at, job_id),
             )
+            return cursor.rowcount == 1
 
     def retry_job(
         self,
@@ -368,9 +379,11 @@ class MemoryStore:
         available_at: str,
         *,
         max_attempts: int = 3,
-    ) -> None:
+    ) -> bool:
+        retry_at = self._normalize_utc_timestamp(available_at)
+        updated_at = self._utc_now()
         with self._connect() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 """
                 UPDATE memory_processing_jobs
                 SET attempt_count = attempt_count + 1,
@@ -380,15 +393,27 @@ class MemoryStore:
                     END,
                     last_error = ?,
                     available_at = ?,
-                    updated_at = CURRENT_TIMESTAMP
+                    updated_at = ?
                 WHERE job_id = ?
+                  AND status = 'processing'
                 """,
-                (max_attempts, error, available_at, job_id),
+                (max_attempts, error, retry_at, updated_at, job_id),
             )
+            return cursor.rowcount == 1
 
     @staticmethod
     def _utc_now() -> str:
-        return datetime.now(UTC).isoformat()
+        return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+    @classmethod
+    def _normalize_utc_timestamp(cls, value: str) -> str:
+        normalized = value
+        if normalized.endswith("Z"):
+            normalized = f"{normalized[:-1]}+00:00"
+        parsed = datetime.fromisoformat(normalized)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC).replace(microsecond=0).isoformat()
 
     @staticmethod
     def _dump_json(value: object) -> str:
