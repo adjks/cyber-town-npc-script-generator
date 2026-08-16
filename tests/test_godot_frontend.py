@@ -45,3 +45,74 @@ def test_backend_url_is_centralized_in_api_config():
             offenders.append(script_path.relative_to(GODOT_ROOT).as_posix())
 
     assert offenders == []
+
+
+def test_reaction_client_requests_scoped_access_token_and_connects_world_socket():
+    config = (GODOT_ROOT / "scripts/config/api_config.gd").read_text(encoding="utf-8")
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "REACTION_CLIENT_API_KEY" in config
+    assert "reaction_access_url" in config
+    assert "reaction_ws_url" in config
+    assert "POST" in client
+    assert "X-Reaction-Client-Key" in client
+    assert "reaction_access_url" in client
+    assert "reaction_ws_url" in client
+    assert "reaction_token" in client
+
+
+def test_reaction_client_polls_socket_and_emits_all_lifecycle_signals():
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "reaction_socket.poll()" in client
+    for event_type in (
+        "reaction.batch.started",
+        "reaction.ready",
+        "reaction.fallback",
+        "reaction.batch.completed",
+    ):
+        assert event_type in client
+    for signal_name in (
+        "reaction_batch_started",
+        "reaction_ready",
+        "reaction_fallback",
+        "reaction_batch_completed",
+    ):
+        assert f"signal {signal_name}" in client
+
+
+def test_reaction_client_reconnects_with_backoff_refresh_and_batch_recovery():
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "reconnect_delay" in client
+    assert "reconnect_at" in client
+    assert "token_expires_at" in client
+    assert "get_reaction_batch" in client
+    assert "active_batches" in client
+
+
+def test_main_routes_reactions_to_matching_npc_controller():
+    main = (GODOT_ROOT / "scripts/main/main.gd").read_text(encoding="utf-8")
+
+    assert "reaction_ready" in main
+    assert "reaction_fallback" in main
+    assert "apply_reaction" in main
+    assert "npc_id" in main
+
+
+def test_npc_reaction_uses_explicit_whitelists_and_generation_ttl():
+    npc = (GODOT_ROOT / "scripts/actors/npc_controller.gd").read_text(encoding="utf-8")
+
+    assert "ALLOWED_REACTION_ACTIONS" in npc
+    assert "ALLOWED_REACTION_EXPRESSIONS" in npc
+    assert "apply_reaction" in npc
+    assert "duration_ms" in npc
+    assert "reaction_generation" in npc
+    assert "Timer" in npc
+
+
+def test_frontend_documents_reaction_client_configuration_without_secrets():
+    readme = (GODOT_ROOT.parent.parent / "README.md").read_text(encoding="utf-8")
+
+    assert "REACTION_CLIENT_API_KEY" in readme
+    assert "REACTION_WORLD_ID" in readme

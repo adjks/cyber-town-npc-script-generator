@@ -91,6 +91,15 @@ Python 后端会将锁文件安装的本地 Pi 作为本机子进程启动，并
 
 `MEMORY_PHASE2_ENABLED` 默认关闭。关闭时，聊天仍按 Phase 1 路径同步写入 `long_term_memories` 并更新 Qdrant；开启时，聊天响应只同步写入 World Event、当前 NPC 的 Observation 和 outbox job，随后由 FastAPI `BackgroundTasks` 调用内置 worker drain，最多处理 `MEMORY_WORKER_MAX_JOBS` 个待处理任务。
 
+Godot 前端的短时 Reaction 流使用本机环境变量读取客户端配置（不要把真实 key 提交到项目）：
+
+```env
+REACTION_CLIENT_API_KEY=local-desktop-key
+REACTION_WORLD_ID=world-1
+```
+
+`REACTION_CLIENT_API_KEY` 必须与后端 `REACTION_CLIENT_API_KEY` 相同；客户端会通过 `POST /reaction-access/{world_id}` 换取短时 world token，再连接 Reaction WebSocket。未配置 key 时前端保持断线重试，但不会发送未认证的 WS 请求。
+
 ### 多 NPC PI 反应触发（只读）
 
 `POST /world-events/{event_id}/reactions` 只接受可信 server 生成的 world HMAC token（不要让浏览器自行生成或保存 secret），并要求 `world_id` 与 token 匹配。服务从该 `world_id` 下持久化的 World Event 和 direct observer Observation 读取上下文；未知事件、跨世界事件或没有 observer 时安全返回 404，不会枚举其他 NPC 数据。响应为 HTTP 202，立即返回 `running` batch；实际 orchestrator 在 FastAPI `BackgroundTasks` 中运行，异常只记录脱敏日志并广播 `reaction.batch.completed`（`status=failed`）。batch 有 timezone-aware `expires_at`：running 包含 timeout+TTL，terminal 刷新为 TTL；过期 batch 会在 trigger/lookup/get 前清理，GET 返回 404。对同一事件，未过期的 running batch 会被幂等复用；完成或过期后才允许新 batch。

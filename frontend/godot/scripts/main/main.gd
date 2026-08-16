@@ -14,6 +14,9 @@ func _ready() -> void:
 	cyber_town.interactable_cleared.connect(interaction_hint.hide_hint)
 	cyber_town.backend_error.connect(_on_backend_error)
 	cyber_town.setup(game_state, api_client)
+	api_client.reaction_ready.connect(_on_reaction_ready)
+	api_client.reaction_fallback.connect(_on_reaction_fallback)
+	api_client.start_reaction_stream()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -23,3 +26,26 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _on_backend_error(message: String) -> void:
 	print("Cyber Town backend warning: %s" % message)
+
+
+func _on_reaction_ready(reaction: Dictionary) -> void:
+	_dispatch_reaction(reaction)
+
+
+func _on_reaction_fallback(reaction: Dictionary) -> void:
+	_dispatch_reaction(reaction)
+
+
+func _dispatch_reaction(reaction: Dictionary) -> void:
+	var target_npc_id := str(reaction.get("npc_id", ""))
+	if target_npc_id.is_empty():
+		return
+	for npc in get_tree().get_nodes_in_group("npc"):
+		if npc is NPCController and npc.npc_id == target_npc_id:
+			npc.apply_reaction(
+				str(reaction.get("action", "idle")),
+				str(reaction.get("expression", "neutral")),
+				str(reaction.get("bubble", "")),
+				int(reaction.get("duration_ms", 250)),
+			)
+			return
