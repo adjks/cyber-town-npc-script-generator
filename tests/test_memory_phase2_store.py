@@ -1,5 +1,6 @@
-from pathlib import Path
+import json
 import sqlite3
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -156,3 +157,160 @@ def test_phase2_processing_jobs_reject_missing_observation_id(tmp_path: Path):
                 """,
                 ("job-missing-observation", "world-1", "missing-observation"),
             )
+
+
+def _record_sample_observation(store: MemoryStore, *, npc_id: str = "SV001"):
+    return store.record_observation(
+        world_id="world-a",
+        npc_id=npc_id,
+        event_type="dialogue_turn",
+        content={"player_message": "I saw a drone."},
+        occurred_at="2026-08-16T00:00:00Z",
+        location_id="kiosk",
+        participants=["player-a", npc_id],
+        acquisition_mode="experienced",
+        source_actor_id="player-a",
+        perceived_content="The player said they saw a drone.",
+        confidence=0.8,
+        emotion={"curiosity": 0.4},
+        source_turn_id="turn-1",
+        raw_message_ids=["msg-1"],
+    )
+
+
+def test_record_observation_enqueues_scoped_job(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+
+    event, observation, job = _record_sample_observation(store)
+
+    assert observation.event_id == event.event_id
+    assert observation.world_id == "world-a"
+    assert observation.observer_npc_id == "SV001"
+    assert observation.perceived_content == "The player said they saw a drone."
+    assert observation.emotion == {"curiosity": 0.4}
+    assert job.world_id == "world-a"
+    assert job.observation_id == observation.observation_id
+    assert job.status == "pending"
+    assert job.attempt_count == 0
+    assert (
+        store.get_observation("world-a", "SV001", observation.observation_id)
+        == observation
+    )
+    assert store.get_observation("world-a", "SV002", observation.observation_id) is None
+    assert store.get_observation("world-b", "SV001", observation.observation_id) is None
+
+    with sqlite3.connect(store.sqlite_path) as connection:
+        row = connection.execute(
+            """
+            SELECT content_json, participants_json, raw_message_ids_json
+            FROM world_events
+            WHERE event_id = ?
+            """,
+            (event.event_id,),
+        ).fetchone()
+
+    assert row is not None
+    assert json.loads(row[0]) == {"player_message": "I saw a drone."}
+    assert json.loads(row[1]) == ["player-a", "SV001"]
+    assert json.loads(row[2]) == ["msg-1"]
+
+
+def test_claim_next_job_claims_oldest_available_once_and_skips_future_jobs(
+    tmp_path: Path,
+):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    _, _, future_job = _record_sample_observation(store, npc_id="SV001")
+    _, _, older_job = _record_sample_observation(store, npc_id="SV002")
+    _, _, newer_job = _record_sample_observation(store, npc_id="SV003")
+
+    with store._connect() as connection:
+        connection.execute(
+            """
+            UPDATE memory_processing_jobs
+            SET available_at = ?, created_at = ?
+            WHERE job_id = ?
+            """,
+            ("2099-01-01T00:00:00Z", "2026-08-16T00:00:00Z", future_job.job_id),
+        )
+        connection.execute(
+            """
+            UPDATE memory_processing_jobs
+            SET available_at = ?, created_at = ?
+            WHERE job_id = ?
+            """,
+            ("2026-08-16T00:00:00Z", "2026-08-16T00:00:00Z", older_job.job_id),
+        )
+        connection.execute(
+            """
+            UPDATE memory_processing_jobs
+            SET available_at = ?, created_at = ?
+            WHERE job_id = ?
+            """,
+            ("2026-08-16T00:00:00Z", "2026-08-16T00:00:01Z", newer_job.job_id),
+        )
+
+    claimed = store.claim_next_job("2026-08-16T00:00:00Z")
+
+    assert claimed is not None
+    assert claimed.job_id == older_job.job_id
+    assert claimed.status == "processing"
+    assert store.get_job(older_job.job_id).status == "processing"
+    second_claim = store.claim_next_job("2026-08-16T00:00:00Z")
+    assert second_claim is not None
+    assert second_claim.job_id == newer_job.job_id
+    assert store.claim_next_job("2026-08-16T00:00:00Z") is None
+    assert store.get_job(future_job.job_id).status == "pending"
+
+
+def test_complete_job_marks_processing_job_completed(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    _, _, job = _record_sample_observation(store)
+    claimed = store.claim_next_job("2026-08-16T00:00:00Z")
+
+    assert claimed is not None
+    store.complete_job(job.job_id)
+
+    completed = store.get_job(job.job_id)
+    assert completed.status == "completed"
+    assert completed.last_error is None
+
+
+def test_retry_job_becomes_failed_after_third_attempt_and_keeps_evidence(
+    tmp_path: Path,
+):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    event, observation, job = _record_sample_observation(store)
+
+    for attempt in range(3):
+        store.retry_job(
+            job.job_id,
+            f"vector down {attempt}",
+            "2099-01-01T00:00:00Z",
+            max_attempts=3,
+        )
+
+    failed = store.get_job(job.job_id)
+    assert failed.status == "failed"
+    assert failed.attempt_count == 3
+    assert failed.available_at == "2099-01-01T00:00:00Z"
+    assert failed.last_error == "vector down 2"
+    assert (
+        store.get_observation("world-a", "SV001", observation.observation_id)
+        == observation
+    )
+
+    with sqlite3.connect(store.sqlite_path) as connection:
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM world_events WHERE event_id = ?",
+                (event.event_id,),
+            ).fetchone()[0]
+            == 1
+        )
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM npc_observations WHERE observation_id = ?",
+                (observation.observation_id,),
+            ).fetchone()[0]
+            == 1
+        )

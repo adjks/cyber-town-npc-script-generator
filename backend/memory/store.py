@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 from backend.memory.models import SceneBlackboard
+from backend.memory.phase2_models import (
+    MemoryProcessingJob,
+    NPCObservation,
+    WorldEvent,
+)
 from backend.memory.schema import SCHEMA_SQL
 
 
@@ -183,3 +190,253 @@ class MemoryStore:
         if row is None:
             return None
         return SceneBlackboard.model_validate_json(row["state_json"])
+
+    def record_observation(
+        self,
+        *,
+        world_id: str,
+        npc_id: str,
+        event_type: str,
+        content: dict[str, object] | None = None,
+        occurred_at: str | None = None,
+        location_id: str | None = None,
+        participants: list[str] | None = None,
+        acquisition_mode: str,
+        perceived_content: str,
+        confidence: float = 1.0,
+        emotion: dict[str, object] | None = None,
+        source_actor_id: str | None = None,
+        source_turn_id: str | None = None,
+        raw_message_ids: list[str] | None = None,
+    ) -> tuple[WorldEvent, NPCObservation, MemoryProcessingJob]:
+        event_id = str(uuid4())
+        observation_id = str(uuid4())
+        job_id = str(uuid4())
+        event_time = occurred_at or self._utc_now()
+
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO world_events
+                    (
+                        event_id, world_id, event_type, content_json, occurred_at,
+                        location_id, participants_json, source_turn_id,
+                        raw_message_ids_json
+                    )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    world_id,
+                    event_type,
+                    self._dump_json(content or {}),
+                    event_time,
+                    location_id,
+                    self._dump_json(participants or []),
+                    source_turn_id,
+                    self._dump_json(raw_message_ids or []),
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO npc_observations
+                    (
+                        observation_id, event_id, world_id, observer_npc_id,
+                        acquisition_mode, source_actor_id, perceived_content,
+                        confidence, emotion_json
+                    )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    observation_id,
+                    event_id,
+                    world_id,
+                    npc_id,
+                    acquisition_mode,
+                    source_actor_id,
+                    perceived_content,
+                    confidence,
+                    self._dump_json(emotion or {}),
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO memory_processing_jobs
+                    (job_id, world_id, observation_id)
+                VALUES (?, ?, ?)
+                """,
+                (job_id, world_id, observation_id),
+            )
+            event_row = connection.execute(
+                "SELECT * FROM world_events WHERE event_id = ?",
+                (event_id,),
+            ).fetchone()
+            observation_row = connection.execute(
+                "SELECT * FROM npc_observations WHERE observation_id = ?",
+                (observation_id,),
+            ).fetchone()
+            job_row = connection.execute(
+                "SELECT * FROM memory_processing_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+
+        return (
+            self._row_to_world_event(event_row),
+            self._row_to_observation(observation_row),
+            self._row_to_job(job_row),
+        )
+
+    def get_observation(
+        self, world_id: str, npc_id: str, observation_id: str
+    ) -> NPCObservation | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT *
+                FROM npc_observations
+                WHERE world_id = ?
+                  AND observer_npc_id = ?
+                  AND observation_id = ?
+                """,
+                (world_id, npc_id, observation_id),
+            ).fetchone()
+
+        if row is None:
+            return None
+        return self._row_to_observation(row)
+
+    def get_job(self, job_id: str) -> MemoryProcessingJob | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM memory_processing_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+
+        if row is None:
+            return None
+        return self._row_to_job(row)
+
+    def claim_next_job(self, now: str) -> MemoryProcessingJob | None:
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """
+                SELECT job_id
+                FROM memory_processing_jobs
+                WHERE status IN ('pending', 'retryable')
+                  AND available_at <= ?
+                ORDER BY available_at ASC, created_at ASC
+                LIMIT 1
+                """,
+                (now,),
+            ).fetchone()
+            if row is None:
+                return None
+            claimed = connection.execute(
+                """
+                UPDATE memory_processing_jobs
+                SET status = 'processing',
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE job_id = ?
+                  AND status IN ('pending', 'retryable')
+                RETURNING *
+                """,
+                (row["job_id"],),
+            ).fetchone()
+
+        if claimed is None:
+            return None
+        return self._row_to_job(claimed)
+
+    def complete_job(self, job_id: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE memory_processing_jobs
+                SET status = 'completed',
+                    last_error = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE job_id = ?
+                """,
+                (job_id,),
+            )
+
+    def retry_job(
+        self,
+        job_id: str,
+        error: str,
+        available_at: str,
+        *,
+        max_attempts: int = 3,
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE memory_processing_jobs
+                SET attempt_count = attempt_count + 1,
+                    status = CASE
+                        WHEN attempt_count + 1 >= ? THEN 'failed'
+                        ELSE 'retryable'
+                    END,
+                    last_error = ?,
+                    available_at = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE job_id = ?
+                """,
+                (max_attempts, error, available_at, job_id),
+            )
+
+    @staticmethod
+    def _utc_now() -> str:
+        return datetime.now(UTC).isoformat()
+
+    @staticmethod
+    def _dump_json(value: object) -> str:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    @staticmethod
+    def _load_json(value: str) -> object:
+        return json.loads(value)
+
+    def _row_to_world_event(self, row: sqlite3.Row) -> WorldEvent:
+        return WorldEvent(
+            event_id=row["event_id"],
+            world_id=row["world_id"],
+            event_type=row["event_type"],
+            content=self._load_json(row["content_json"]),
+            occurred_at=row["occurred_at"],
+            location_id=row["location_id"],
+            participants=self._load_json(row["participants_json"]),
+            truth_status=row["truth_status"],
+            source_turn_id=row["source_turn_id"],
+            raw_message_ids=self._load_json(row["raw_message_ids_json"]),
+            created_at=row["created_at"],
+        )
+
+    def _row_to_observation(self, row: sqlite3.Row) -> NPCObservation:
+        return NPCObservation(
+            observation_id=row["observation_id"],
+            event_id=row["event_id"],
+            world_id=row["world_id"],
+            observer_npc_id=row["observer_npc_id"],
+            acquisition_mode=row["acquisition_mode"],
+            source_actor_id=row["source_actor_id"],
+            perceived_content=row["perceived_content"],
+            confidence=row["confidence"],
+            emotion=self._load_json(row["emotion_json"]),
+            created_at=row["created_at"],
+        )
+
+    @staticmethod
+    def _row_to_job(row: sqlite3.Row) -> MemoryProcessingJob:
+        return MemoryProcessingJob(
+            job_id=row["job_id"],
+            world_id=row["world_id"],
+            observation_id=row["observation_id"],
+            status=row["status"],
+            attempt_count=row["attempt_count"],
+            available_at=row["available_at"],
+            last_error=row["last_error"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
