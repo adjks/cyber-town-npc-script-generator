@@ -197,6 +197,14 @@ class NPCService:
                 self._broker = ReactionBroker()
             return self._broker
 
+    def world_token(self, world_id: str, now: int | None = None) -> str:
+        return ReactionBroker.world_token(
+            self.settings.reaction_stream_secret,
+            world_id,
+            self.settings.reaction_stream_token_ttl_seconds,
+            now=now,
+        )
+
     def _ensure_reactions(self) -> None:
         with self._runtime_lock:
             if self._closed:

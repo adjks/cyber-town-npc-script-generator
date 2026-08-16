@@ -73,7 +73,7 @@ class ReactionBroker:
         except (ValueError, TypeError):
             return False
         current = int(time.time() if now is None else now)
-        if exp < current:
+        if exp <= current:
             return False
         expected = hmac.new(secret.encode(), f"{world_id}.{exp}".encode(), hashlib.sha256).hexdigest()
         return hmac.compare_digest(expected, signature)
