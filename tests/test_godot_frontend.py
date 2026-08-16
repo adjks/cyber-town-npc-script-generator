@@ -189,8 +189,10 @@ def test_godot_reaction_runtime_harness_rejects_malformed_payload_and_clears_wor
     godot = Path("D:/tools/Godot_v4.6.3-stable_win64.exe")
     if not godot.exists():
         pytest.skip("Godot executable is not installed")
+    log_path = GODOT_ROOT / ".godot" / "reaction_harness.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(
-        [str(godot), "--headless", "--path", str(GODOT_ROOT), "--script", "res://tests/reaction_harness.gd"],
+        [str(godot), "--headless", "--verbose", "--path", str(GODOT_ROOT), "--log-file", str(log_path), "--script", "res://tests/reaction_harness.gd"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -199,6 +201,9 @@ def test_godot_reaction_runtime_harness_rejects_malformed_payload_and_clears_wor
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "REACTION_HARNESS_OK" in result.stdout
+    combined = result.stdout + result.stderr + log_path.read_text(encoding="utf-8", errors="replace")
+    assert "Leaked instance" not in combined
+    assert "resources still in use" not in combined
 
 
 def test_main_routes_reactions_to_matching_npc_controller():
