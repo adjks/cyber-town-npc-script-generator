@@ -4,6 +4,7 @@ import asyncio
 import logging
 import hashlib
 import hmac
+import time
 from typing import Any, Literal
 
 from fastapi import WebSocket
@@ -55,14 +56,29 @@ class ReactionBroker:
         self._loop: asyncio.AbstractEventLoop | None = None
 
     @staticmethod
-    def world_token(secret: str, world_id: str) -> str:
-        return hmac.new(secret.encode(), world_id.encode(), hashlib.sha256).hexdigest()
+    def world_token(secret: str, world_id: str, ttl_seconds: int = 60, now: int | None = None) -> str:
+        if not secret:
+            raise ValueError("reaction stream secret is not configured")
+        exp = int(time.time() if now is None else now) + ttl_seconds
+        msg = f"{world_id}.{exp}"
+        return f"{exp}.{hmac.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()}"
 
     @staticmethod
-    def verify_world_token(secret: str, world_id: str, token: str | None) -> bool:
-        if not token:
+    def verify_world_token(secret: str, world_id: str, token: str | None, now: int | None = None) -> bool:
+        if not secret or not token:
             return False
-        return hmac.compare_digest(ReactionBroker.world_token(secret, world_id), token)
+        try:
+            exp_text, signature = token.split(".", 1)
+            exp = int(exp_text)
+        except (ValueError, TypeError):
+            return False
+        current = int(time.time() if now is None else now)
+        if exp < current:
+            return False
+        expected = hmac.new(secret.encode(), f"{world_id}.{exp}".encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, signature)
+
+    make_world_token = world_token
 
     async def connect(self, world_id: str, websocket: WebSocket) -> None:
         await websocket.accept()

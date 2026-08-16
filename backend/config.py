@@ -93,6 +93,7 @@ class Settings:
     reaction_ttl_seconds: Optional[int] = None
     reaction_fallback_enabled: Optional[bool] = None
     reaction_stream_secret: Optional[str] = None
+    reaction_stream_token_ttl_seconds: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.backend_dir = Path(self.backend_dir)
@@ -176,7 +177,9 @@ class Settings:
         if self.reaction_fallback_enabled is None:
             self.reaction_fallback_enabled = _env_bool_or_default("REACTION_FALLBACK_ENABLED", True)
         if self.reaction_stream_secret is None:
-            self.reaction_stream_secret = _env_or_default("REACTION_STREAM_SECRET", "local-development-change-me")
+            self.reaction_stream_secret = os.getenv("REACTION_STREAM_SECRET", "")
+        if self.reaction_stream_token_ttl_seconds is None:
+            self.reaction_stream_token_ttl_seconds = _positive_int_or_default("REACTION_STREAM_TOKEN_TTL_SECONDS", 60)
 
     @property
     def data_path(self) -> Path:
