@@ -76,16 +76,15 @@ cd ..\..
 
 ```env
 PI_ENABLED=true
-PI_COMMAND=pi
 PI_MODEL=local-model-id
 PI_BASE_URL=http://127.0.0.1:11434/v1
 PI_API_KEY=local
-PI_AGENT_DIR=backend/pi_agent
+PI_AGENT_DIR=pi_agent
 ```
 
-`PI_BASE_URL` 必须指向本机 loopback 的 OpenAI 兼容服务，例如 `http://127.0.0.1:11434/v1`。不要提交真实 API 密钥、本地 `models.json` 或任何 Pi 凭据。
+`PI_AGENT_DIR` 是相对 `backend/.env` 所在目录解析的路径；默认运行命令会解析为该目录下的 `node_modules/.bin/pi`，Windows 上为 `node_modules/.bin/pi.cmd`。`PI_BASE_URL` 必须指向本机 loopback 的 OpenAI 兼容服务，例如 `http://127.0.0.1:11434/v1`。不要提交真实 API 密钥、本地 `models.json` 或任何 Pi 凭据。
 
-Python 后端会将 Pi 作为本机子进程启动，并通过 stdin/stdout JSON-RPC 调用 `pi --mode rpc --no-session`；不会启动远程 bridge，也不会监听 Pi 网络端口。默认部署不启用 Pi 文件、终端、网络工具或扩展，除非你明确信任本地环境并主动打开这些能力。Pi 不可用、配置错误、超时、子进程退出或返回无效 JSON 时，`POST /chat` 返回 HTTP 503 和脱敏后的 `Pi runtime unavailable` 错误。
+Python 后端会将锁文件安装的本地 Pi 作为本机子进程启动，并通过 stdin/stdout JSON-RPC 调用 `pi --mode rpc --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files`；不会启动远程 bridge，也不会监听 Pi 网络端口。Pi 是本地受信任进程而不是沙箱，仍会继承启动用户权限；生产环境应使用权限受限的 OS 用户、容器或等效隔离。Pi 不可用、配置错误、超时、子进程退出或返回无效 JSON 时，`POST /chat` 返回 HTTP 503 和脱敏后的 `Pi runtime unavailable` 错误。
 
 ### 4. 启动后端
 

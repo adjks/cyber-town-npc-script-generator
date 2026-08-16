@@ -112,7 +112,18 @@ class PiRpcClient:
             self.close()
 
     def _start_process(self) -> Any:
-        command = [str(self.settings.pi_command), "--mode", "rpc", "--no-session"]
+        command = [
+            str(self.settings.pi_command),
+            "--mode",
+            "rpc",
+            "--no-session",
+            "--no-tools",
+            "--no-extensions",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--no-context-files",
+        ]
         process = self._process_factory(
             command,
             cwd=Path(self.settings.pi_agent_dir),

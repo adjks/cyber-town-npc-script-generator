@@ -2,6 +2,7 @@ from pathlib import Path
 import sys
 
 import pytest
+from dotenv import dotenv_values
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -48,7 +49,10 @@ def test_settings_defaults_to_local_pi_agent(tmp_path: Path):
     settings = Settings(backend_dir=tmp_path)
 
     assert settings.pi_enabled is True
-    assert settings.pi_command == "pi"
+    expected_command = tmp_path / "pi_agent" / "node_modules" / ".bin" / "pi"
+    if sys.platform == "win32":
+        expected_command = expected_command.with_suffix(".cmd")
+    assert settings.pi_command == str(expected_command)
     assert settings.pi_timeout_seconds == 30
     assert settings.pi_model == "local-model-id"
     assert settings.pi_base_url == "http://127.0.0.1:11434/v1"
@@ -65,14 +69,43 @@ def test_settings_reads_pi_env_overrides(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("PI_API_KEY", "custom-key")
 
     settings = Settings(backend_dir=tmp_path)
+    expected_command = tmp_path / "pi_agent" / "node_modules" / ".bin" / "custom-pi"
+    if sys.platform == "win32":
+        expected_command = expected_command.with_suffix(".cmd")
 
     assert settings.pi_enabled is False
-    assert settings.pi_command == "custom-pi"
+    assert settings.pi_command == str(expected_command)
     assert settings.pi_timeout_seconds == 45
     assert settings.pi_model == "custom-model"
     assert settings.pi_base_url == "http://127.0.0.1:9999/v1"
     assert settings.pi_api_key == "custom-key"
     assert settings.pi_agent_dir == tmp_path / "pi_agent"
+
+
+def test_settings_preserves_explicit_absolute_pi_command(tmp_path: Path):
+    command = tmp_path / "tools" / "pi-wrapper"
+
+    settings = Settings(backend_dir=tmp_path, pi_command=command)
+
+    assert settings.pi_command == str(command)
+
+
+def test_backend_env_example_pi_fields_parse_to_local_settings(monkeypatch):
+    backend_dir = Path(__file__).resolve().parents[1] / "backend"
+    example = dotenv_values(backend_dir / ".env.example")
+    for key, value in example.items():
+        if value is not None:
+            monkeypatch.setenv(key, value)
+
+    settings = Settings(backend_dir=backend_dir)
+    expected_command = backend_dir / "pi_agent" / "node_modules" / ".bin" / "pi"
+    if sys.platform == "win32":
+        expected_command = expected_command.with_suffix(".cmd")
+
+    assert example["PI_AGENT_DIR"] == "pi_agent"
+    assert settings.pi_agent_dir == backend_dir / "pi_agent"
+    assert settings.pi_command == str(expected_command)
+    assert settings.pi_base_url == "http://127.0.0.1:11434/v1"
 
 
 def test_settings_rejects_pi_agent_dir_outside_local_project(monkeypatch, tmp_path: Path):

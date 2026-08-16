@@ -45,6 +45,21 @@ def _resolve_pi_agent_dir(backend_dir: Path, value: Optional[Path | str]) -> Pat
     return candidate
 
 
+def _resolve_pi_command(pi_agent_dir: Path, value: Optional[Path | str]) -> str:
+    command = Path(value) if value else Path("pi")
+    if command.is_absolute():
+        return str(command)
+
+    if len(command.parts) == 1:
+        command = pi_agent_dir / "node_modules" / ".bin" / command
+    else:
+        command = pi_agent_dir / command
+
+    if os.name == "nt" and command.suffix == "":
+        command = command.with_suffix(".cmd")
+    return str(command)
+
+
 @dataclass
 class Settings:
     backend_dir: Path = field(default_factory=_default_backend_dir)
@@ -88,8 +103,6 @@ class Settings:
             )
         if self.pi_enabled is None:
             self.pi_enabled = _env_bool_or_default("PI_ENABLED", True)
-        if self.pi_command is None:
-            self.pi_command = _env_or_default("PI_COMMAND", "pi")
         if self.pi_timeout_seconds is None:
             self.pi_timeout_seconds = int(_env_or_default("PI_TIMEOUT_SECONDS", "30"))
         if self.pi_model is None:
@@ -108,6 +121,12 @@ class Settings:
             self.pi_agent_dir = _resolve_pi_agent_dir(
                 self.backend_dir, self.pi_agent_dir
             )
+        if self.pi_command is None:
+            self.pi_command = _resolve_pi_command(
+                self.pi_agent_dir, os.getenv("PI_COMMAND")
+            )
+        else:
+            self.pi_command = _resolve_pi_command(self.pi_agent_dir, self.pi_command)
 
     @property
     def data_path(self) -> Path:

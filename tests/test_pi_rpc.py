@@ -176,6 +176,13 @@ def make_settings(tmp_path: Path, **overrides: object) -> Settings:
     return Settings(**values)
 
 
+def local_pi_bin(pi_agent_dir: Path, name: str = "pi") -> str:
+    command = pi_agent_dir / "node_modules" / ".bin" / name
+    if sys.platform == "win32":
+        command = command.with_suffix(".cmd")
+    return str(command)
+
+
 def test_lazy_starts_pi_with_strict_rpc_args_cwd_and_secret_env(tmp_path: Path):
     process = FakeProcess([rpc_result(1, {"ok": True}), rpc_result(2, {"final": "hi"})])
     factory = FakeFactory(process)
@@ -187,7 +194,18 @@ def test_lazy_starts_pi_with_strict_rpc_args_cwd_and_secret_env(tmp_path: Path):
     result = client.generate("hello")
 
     assert result == "hi"
-    assert factory.calls[0]["command"] == ["local-pi", "--mode", "rpc", "--no-session"]
+    assert factory.calls[0]["command"] == [
+        local_pi_bin(settings.pi_agent_dir, "local-pi"),
+        "--mode",
+        "rpc",
+        "--no-session",
+        "--no-tools",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+    ]
     assert factory.calls[0]["cwd"] == settings.pi_agent_dir
     env = factory.calls[0]["env"]
     assert env["PI_BASE_URL"] == "http://127.0.0.1:11434/v1"
@@ -203,6 +221,36 @@ def test_lazy_starts_pi_with_strict_rpc_args_cwd_and_secret_env(tmp_path: Path):
     assert process.stdin.close_requested is True
     assert process.terminated is True
     assert process.waited is True
+
+
+def test_default_runtime_starts_locked_local_pi_bin_with_disabled_resources(
+    tmp_path: Path,
+):
+    process = FakeProcess([rpc_result(1, {"ok": True}), rpc_result(2, {"final": "hi"})])
+    factory = FakeFactory(process)
+    settings = Settings(
+        backend_dir=tmp_path,
+        pi_timeout_seconds=1,
+        pi_model="test-model",
+        pi_base_url="http://127.0.0.1:11434/v1",
+        pi_api_key="super-secret-key",
+    )
+
+    result = PiRpcClient(settings, process_factory=factory).generate("hello")
+
+    assert result == "hi"
+    assert factory.calls[0]["command"] == [
+        local_pi_bin(settings.pi_agent_dir),
+        "--mode",
+        "rpc",
+        "--no-session",
+        "--no-tools",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+    ]
 
 
 def test_initializes_then_sends_prompt_and_parses_assistant_final(tmp_path: Path):

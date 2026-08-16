@@ -15,13 +15,12 @@ def test_pi_agent_dependency_uses_exact_version_and_lockfile():
     package_lock = json.loads((PI_AGENT_DIR / "package-lock.json").read_text())
 
     version = package_json["dependencies"][PI_PACKAGE_NAME]
+    package = package_lock["packages"][f"node_modules/{PI_PACKAGE_NAME}"]
 
     assert re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version)
     assert package_lock["packages"][""]["dependencies"][PI_PACKAGE_NAME] == version
-    assert (
-        package_lock["packages"][f"node_modules/{PI_PACKAGE_NAME}"]["version"]
-        == version
-    )
+    assert package["version"] == version
+    assert package["bin"] == {"pi": "dist/cli.js"}
 
 
 def test_registry_lockfile_packages_include_integrity():
@@ -74,9 +73,57 @@ def test_readme_describes_pi_runtime_after_task_three():
     assert "Pi" in readme
 
 
-def test_runtime_docs_describe_local_pi_deployment_contract():
+def test_env_example_describes_settings_parseable_local_pi_contract():
+    env_example = (ROOT_DIR / "backend" / ".env.example").read_text(encoding="utf-8")
+
+    assert "PI_ENABLED=true" in env_example
+    assert "PI_AGENT_DIR=pi_agent" in env_example
+    assert "PI_BASE_URL=http://127.0.0.1:11434/v1" in env_example
+    assert "PI_COMMAND=pi" not in env_example
+    assert "PI_AGENT_DIR=backend/pi_agent" not in env_example
+    assert "Do not commit real provider keys or local credentials" in env_example
+
+
+def test_readme_describes_local_pi_runtime_commands_and_failure_mode():
     readme = (ROOT_DIR / "README.md").read_text(encoding="utf-8")
+
+    assert "Node.js 22.19.0 或更新版本" in readme
+    assert "npm ci --ignore-scripts" in readme
+    assert "Copy-Item models.json.example models.json" in readme
+    assert "PI_AGENT_DIR=pi_agent" in readme
+    assert "node_modules/.bin/pi.cmd" in readme
+    assert "stdin/stdout JSON-RPC" in readme
+    assert "--no-tools --no-extensions --no-skills" in readme
+    assert "不是沙箱" in readme
+    assert "HTTP 503" in readme
+    assert "Pi runtime unavailable" in readme
+    assert "PI_AGENT_DIR=backend/pi_agent" not in readme
+    assert "PI_COMMAND=pi" not in readme
+    assert "npm install --ignore-scripts" not in readme
+    assert "langchain runtime" not in readme.lower()
+
+
+def test_pi_agent_readme_describes_locked_local_bin_and_disabled_resources():
     pi_readme = (PI_AGENT_DIR / "README.md").read_text(encoding="utf-8")
+
+    assert "Node.js 22.19.0 or newer" in pi_readme
+    assert "npm ci --ignore-scripts" in pi_readme
+    assert "Copy `models.json.example` to `models.json`" in pi_readme
+    assert "`PI_AGENT_DIR=pi_agent`" in pi_readme
+    assert "node_modules/.bin/pi.cmd" in pi_readme
+    assert "does not fall back to a globally installed bare `pi` command" in pi_readme
+    assert "does not ship with a remote default model" in pi_readme
+    assert "stdin/stdout JSON-RPC" in pi_readme
+    assert "--no-tools --no-extensions --no-skills" in pi_readme
+    assert "not a sandbox" in pi_readme
+    assert "Do not commit local API keys" in pi_readme
+    assert "HTTP 503" in pi_readme
+    assert "npm install --ignore-scripts" not in pi_readme
+    assert "PI_COMMAND=pi" not in pi_readme
+    assert "PI_AGENT_DIR=backend/pi_agent" not in pi_readme
+
+
+def test_design_doc_matches_runtime_security_contract():
     design = (
         ROOT_DIR
         / "docs"
@@ -84,29 +131,12 @@ def test_runtime_docs_describe_local_pi_deployment_contract():
         / "specs"
         / "2026-08-16-pi-agent-runtime-design.md"
     ).read_text(encoding="utf-8")
-    env_example = (ROOT_DIR / "backend" / ".env.example").read_text(encoding="utf-8")
-    combined = "\n".join([readme, pi_readme, design, env_example])
-    combined_lower = combined.lower()
 
-    required_phrases = [
-        "Node.js 22.19.0 or newer",
-        "npm ci --ignore-scripts",
-        "models.json.example` to `models.json",
-        "http://127.0.0.1:11434/v1",
-        "loopback",
-        "stdin/stdout JSON-RPC",
-        "503",
-        "Do not commit",
-    ]
-
-    for phrase in required_phrases:
-        assert phrase in combined
-
-    for phrase in [
-        "does not ship with a remote default model",
-        "do not enable pi tools or extensions",
-    ]:
-        assert phrase in combined_lower
-
-    assert "npm install --ignore-scripts" not in combined
-    assert "langchain runtime" not in combined.lower()
+    assert "PI_AGENT_DIR 示例值为 pi_agent" in design
+    assert "node_modules/.bin/pi.cmd" in design
+    assert "--no-tools、--no-extensions、--no-skills" in design
+    assert "不回退到全局裸 pi" in design
+    assert "不是沙箱" in design
+    assert "503" in design
+    assert "PI_AGENT_DIR=backend/pi_agent" not in design
+    assert "langchain runtime" not in design.lower()
