@@ -37,7 +37,7 @@ def test_websocket_receives_validated_event_and_worlds_are_isolated():
         with client.websocket_connect("/ws/reactions/world-1") as first:
             with client.websocket_connect("/ws/reactions/world-2") as second:
                 app.state.service.broker.broadcast_from_thread(
-                    "world-1", {"type": "reaction.ready", "reaction_batch_id": "rb-1"}
+                    "world-1", {"type": "reaction.ready", "world_id": "world-1", "reaction_batch_id": "rb-1"}
                 )
                 assert first.receive_json()["type"] == "reaction.ready"
                 second.send_json({"ignored": True})
@@ -48,7 +48,7 @@ def test_websocket_invalid_event_is_not_exposed_to_client():
     with TestClient(app) as client:
         with client.websocket_connect("/ws/reactions/world-1") as socket:
             app.state.service.broker.broadcast_from_thread(
-                "world-1", {"type": "private.error", "detail": "secret"}
+                "world-1", {"type": "reaction.ready", "world_id": "world-1", "internal_error": "secret"}
             )
             socket.send_json({"ok": True})
 
@@ -68,6 +68,40 @@ def test_reaction_batch_query_enforces_world_and_ttl():
     app = create_app(fake_service(batch, expired))
     with TestClient(app) as client:
         assert client.get("/reaction-batches/rb-1", params={"world_id": "world-1"}).json()["reactions"] == []
+
+
+def test_broker_rejects_world_mismatch_and_unknown_event_fields():
+    from backend.reactions.broker import ReactionBroker
+    import asyncio
+
+    broker = ReactionBroker()
+    sent = []
+    class Socket:
+        async def send_json(self, payload): sent.append(payload)
+    async def check():
+        socket = Socket()
+        broker._connections["world-1"] = {socket}
+        await broker.broadcast("world-1", {"type": "reaction.ready", "world_id": "world-2"})
+        await broker.broadcast("world-1", {"type": "reaction.ready", "world_id": "world-1", "internal_error": "secret"})
+    asyncio.run(check())
+    assert sent == []
+
+
+def test_query_does_not_initialize_reaction_components():
+    calls = []
+    batch = ReactionBatch(reaction_batch_id="rb-1", world_id="world-1", source_event_id="evt")
+    class LazyService:
+        reaction_batches = {"rb-1": batch}
+        broker = None
+        def close(self): pass
+        @property
+        def reaction_store(self):
+            calls.append("store")
+            raise AssertionError("query initialized reaction store")
+    app = create_app(LazyService())
+    with TestClient(app) as client:
+        assert client.get("/reaction-batches/rb-1", params={"world_id": "world-1"}).status_code == 200
+    assert calls == []
 
 
 def test_service_close_stops_orchestrator_before_pool(monkeypatch):

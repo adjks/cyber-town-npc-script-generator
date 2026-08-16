@@ -224,6 +224,12 @@ class NPCService:
         self._ensure_reactions()
         return self._reaction_store
 
+    def get_existing_reaction_store(self):
+        return self._reaction_store
+
+    def get_existing_reaction_batch(self, batch_id: str):
+        return self.reaction_batches.get(batch_id)
+
     @property
     def orchestrator(self) -> ReactionOrchestrator:
         self._ensure_reactions()
@@ -234,7 +240,7 @@ class NPCService:
         self._ensure_reactions()
         self.broker.broadcast_from_thread(
             event.world_id,
-            {"type": "batch.started", "world_id": event.world_id},
+            {"type": "reaction.batch.started", "world_id": event.world_id},
         )
         batch = self._orchestrator.react(event)
         self.reaction_batches[batch.reaction_batch_id] = batch
@@ -251,7 +257,7 @@ class NPCService:
         self.broker.broadcast_from_thread(
             event.world_id,
             {
-                "type": "batch.completed",
+                "type": "reaction.batch.completed",
                 "world_id": event.world_id,
                 "reaction_batch_id": batch.reaction_batch_id,
                 "batch": batch.model_dump(mode="json"),

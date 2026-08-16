@@ -113,10 +113,12 @@ def create_app(service=None) -> FastAPI:
     @app.get("/reaction-batches/{batch_id}")
     def get_reaction_batch(batch_id: str, world_id: str):
         service = current_service()
-        batch = getattr(service, "reaction_batches", {}).get(batch_id)
+        get_batch = getattr(service, "get_existing_reaction_batch", None)
+        batch = get_batch(batch_id) if get_batch else getattr(service, "reaction_batches", {}).get(batch_id)
         if batch is None or batch.world_id != world_id:
             raise HTTPException(status_code=404, detail="Reaction batch not found")
-        store = getattr(service, "reaction_store", None)
+        get_store = getattr(service, "get_existing_reaction_store", None)
+        store = get_store() if get_store else vars(service).get("reaction_store")
         reactions = store.get_batch(batch_id) if store is not None else []
         return {
             "batch": batch.model_dump(mode="json"),

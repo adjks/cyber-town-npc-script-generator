@@ -13,9 +13,9 @@ logger = logging.getLogger(__name__)
 class ReactionEvent(BaseModel):
     """Public, deliberately small wire schema for reaction stream messages."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
     type: Literal[
-        "batch.started", "reaction.ready", "reaction.fallback", "batch.completed"
+        "reaction.batch.started", "reaction.ready", "reaction.fallback", "reaction.batch.completed"
     ]
     world_id: str | None = None
     reaction_batch_id: str | None = None
@@ -47,10 +47,17 @@ class ReactionBroker:
                 self._connections.pop(world_id, None)
 
     async def broadcast(self, world_id: str, event: ReactionEvent | dict[str, Any]) -> None:
+        if validated_world := getattr(event, "world_id", None):
+            if validated_world != world_id:
+                logger.warning("Dropped reaction event for wrong world")
+                return
         try:
             validated = event if isinstance(event, ReactionEvent) else ReactionEvent.model_validate(event)
         except (ValidationError, TypeError, ValueError):
             logger.warning("Dropped invalid reaction event")
+            return
+        if validated.world_id is not None and validated.world_id != world_id:
+            logger.warning("Dropped reaction event for wrong world")
             return
         payload = validated.model_dump(mode="json", exclude_none=True)
         async with self._lock:
