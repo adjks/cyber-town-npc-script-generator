@@ -27,6 +27,7 @@ class MemoryStore:
         self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
             connection.executescript(SCHEMA_SQL)
+            self._migrate_schema(connection)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -605,6 +606,46 @@ class MemoryStore:
 
         return [self._row_to_scene(row) for row in rows]
 
+    def list_unindexed_closed_scenes(
+        self, world_id: str | None = None, npc_id: str | None = None
+    ) -> list[PerspectiveScene]:
+        where_clauses = ["status = 'closed'", "vector_indexed_at IS NULL"]
+        params: list[str] = []
+        if world_id is not None:
+            where_clauses.append("world_id = ?")
+            params.append(world_id)
+        if npc_id is not None:
+            where_clauses.append("npc_id = ?")
+            params.append(npc_id)
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT *
+                FROM perspective_scenes
+                WHERE {" AND ".join(where_clauses)}
+                ORDER BY ended_at ASC, created_at ASC
+                """,
+                params,
+            ).fetchall()
+
+        return [self._row_to_scene(row) for row in rows]
+
+    def mark_scene_indexed(self, scene_id: str, indexed_at: str) -> bool:
+        timestamp = self._normalize_utc_timestamp(indexed_at)
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE perspective_scenes
+                SET vector_indexed_at = ?,
+                    updated_at = ?
+                WHERE scene_id = ?
+                  AND status = 'closed'
+                """,
+                (timestamp, timestamp, scene_id),
+            )
+            return cursor.rowcount == 1
+
     def append_atoms_to_open_scene(
         self,
         *,
@@ -647,8 +688,18 @@ class MemoryStore:
                 closed_scenes.append(self._row_to_scene(closed_row))
                 open_row = None
 
-            atom_ids = [atom.memory_id for atom in atoms]
-            atom_texts = [atom.content for atom in atoms]
+            existing_scene_atom_ids = self._scene_atom_ids(connection, world_id, npc_id)
+            new_atoms = [
+                atom for atom in atoms if atom.memory_id not in existing_scene_atom_ids
+            ]
+            if not new_atoms:
+                return (
+                    self._row_to_scene(open_row) if open_row is not None else None,
+                    closed_scenes,
+                )
+
+            atom_ids = [atom.memory_id for atom in new_atoms]
+            atom_texts = [atom.content for atom in new_atoms]
             if open_row is None:
                 scene_id = str(uuid4())
                 row = connection.execute(
@@ -747,6 +798,17 @@ class MemoryStore:
                OR updated_at LIKE '%Z'
             """
         )
+
+    @staticmethod
+    def _migrate_schema(connection: sqlite3.Connection) -> None:
+        scene_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(perspective_scenes)")
+        }
+        if "vector_indexed_at" not in scene_columns:
+            connection.execute(
+                "ALTER TABLE perspective_scenes ADD COLUMN vector_indexed_at TEXT"
+            )
 
     @staticmethod
     def _dump_json(value: object) -> str:
@@ -877,6 +939,27 @@ class MemoryStore:
         updated_at = datetime.fromisoformat(row["updated_at"])
         current_time = datetime.fromisoformat(now)
         return (current_time - updated_at).total_seconds() >= idle_minutes * 60
+
+    @classmethod
+    def _scene_atom_ids(
+        cls,
+        connection: sqlite3.Connection,
+        world_id: str,
+        npc_id: str,
+    ) -> set[str]:
+        rows = connection.execute(
+            """
+            SELECT evidence_memory_ids_json
+            FROM perspective_scenes
+            WHERE world_id = ?
+              AND npc_id = ?
+            """,
+            (world_id, npc_id),
+        ).fetchall()
+        memory_ids: set[str] = set()
+        for row in rows:
+            memory_ids.update(cls._load_json(row["evidence_memory_ids_json"]))
+        return memory_ids
 
     @classmethod
     def _close_scene_row(

@@ -217,6 +217,7 @@ def test_processor_closes_scene_after_thirty_minutes_idle(tmp_path: Path):
             world_id="world-a",
             npc_id="SV001",
             event_type="dialogue_turn",
+            occurred_at="2026-08-16T00:00:00Z",
             location_id="kiosk",
             acquisition_mode="heard",
             perceived_content="Mira said the east bridge closes during neon storms.",
@@ -225,6 +226,7 @@ def test_processor_closes_scene_after_thirty_minutes_idle(tmp_path: Path):
             world_id="world-a",
             npc_id="SV001",
             event_type="dialogue_turn",
+            occurred_at="2026-08-16T00:31:00Z",
             location_id="kiosk",
             acquisition_mode="heard",
             perceived_content="Rin said the arcade opens after midnight.",
@@ -232,7 +234,7 @@ def test_processor_closes_scene_after_thirty_minutes_idle(tmp_path: Path):
 
         processor = MemoryProcessor(store, vector_store, RuleBasedMemoryCurator())
         assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:00:00Z") == 1
-        assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:31:00Z") == 1
+        assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:00:00Z") == 1
 
         closed_scenes = store.list_closed_scenes("world-a", "SV001")
         open_scene = store.get_open_scene("world-a", "SV001")
@@ -248,6 +250,45 @@ def test_processor_closes_scene_after_thirty_minutes_idle(tmp_path: Path):
             allowed_scopes={"private_memory"},
         )
         assert any(result["record_kind"] == "perspective_scene" for result in results)
+    finally:
+        vector_store.close()
+
+
+def test_processor_closes_backfilled_scene_by_event_time_not_worker_time(
+    tmp_path: Path,
+):
+    store, vector_store = _build_stores(tmp_path)
+    try:
+        store.record_observation(
+            world_id="world-a",
+            npc_id="SV001",
+            event_type="dialogue_turn",
+            occurred_at="2026-08-16T00:00:00Z",
+            location_id="kiosk",
+            acquisition_mode="heard",
+            perceived_content="Mira said the east bridge closes during neon storms.",
+        )
+        store.record_observation(
+            world_id="world-a",
+            npc_id="SV001",
+            event_type="dialogue_turn",
+            occurred_at="2026-08-16T00:31:00Z",
+            location_id="kiosk",
+            acquisition_mode="heard",
+            perceived_content="Rin said the arcade opens after midnight.",
+        )
+
+        processor = MemoryProcessor(store, vector_store, RuleBasedMemoryCurator())
+
+        assert processor.drain_pending_jobs(max_jobs=2, now="2099-01-01T00:00:00Z") == 2
+
+        closed_scenes = store.list_closed_scenes("world-a", "SV001")
+        open_scene = store.get_open_scene("world-a", "SV001")
+
+        assert len(closed_scenes) == 1
+        assert closed_scenes[0].ended_at == "2026-08-16T00:31:00+00:00"
+        assert open_scene is not None
+        assert open_scene.started_at == "2026-08-16T00:31:00+00:00"
     finally:
         vector_store.close()
 
@@ -285,6 +326,102 @@ def test_processor_closes_scene_after_ten_atoms(tmp_path: Path):
         vector_store.close()
 
 
+def test_processor_retries_closed_scene_indexing_after_first_failure(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    for index in range(10):
+        store.record_observation(
+            world_id="world-a",
+            npc_id="SV001",
+            event_type="dialogue_turn",
+            location_id="kiosk",
+            acquisition_mode="heard",
+            perceived_content=f"Mira logged bridge closure detail number {index}.",
+        )
+
+    class FlakySceneVectorStore:
+        def __init__(self):
+            self.failed_scene_once = False
+            self.indexed_records = []
+
+        def upsert_phase2_record(self, **kwargs):
+            if (
+                kwargs["record_kind"] == "perspective_scene"
+                and not self.failed_scene_once
+            ):
+                self.failed_scene_once = True
+                raise RuntimeError("scene vector down")
+            self.indexed_records.append(kwargs)
+
+    vector_store = FlakySceneVectorStore()
+    processor = MemoryProcessor(store, vector_store, RuleBasedMemoryCurator())
+
+    assert processor.drain_pending_jobs(max_jobs=10, now="2099-01-01T00:00:00Z") == 10
+    assert store.list_closed_scenes("world-a", "SV001")
+    assert any(
+        store.get_job(job_id).status == "retryable"
+        for job_id in _list_job_ids(store)
+    )
+
+    assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:01:00Z") == 1
+
+    closed_scene_ids = [
+        scene.scene_id for scene in store.list_closed_scenes("world-a", "SV001")
+    ]
+    indexed_scene_ids = [
+        record["memory_id"]
+        for record in vector_store.indexed_records
+        if record["record_kind"] == "perspective_scene"
+    ]
+    assert indexed_scene_ids == closed_scene_ids
+    assert all(store.get_job(job_id).status == "completed" for job_id in _list_job_ids(store))
+
+
+def test_processor_compensates_unindexed_closed_scenes_before_claiming_job(
+    tmp_path: Path,
+):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    for index in range(10):
+        store.record_observation(
+            world_id="world-a",
+            npc_id="SV001",
+            event_type="dialogue_turn",
+            location_id="kiosk",
+            acquisition_mode="heard",
+            perceived_content=f"Mira logged bridge closure detail number {index}.",
+        )
+
+    class FlakySceneVectorStore:
+        def __init__(self):
+            self.failed_scene_once = False
+            self.indexed_records = []
+
+        def upsert_phase2_record(self, **kwargs):
+            if (
+                kwargs["record_kind"] == "perspective_scene"
+                and not self.failed_scene_once
+            ):
+                self.failed_scene_once = True
+                raise RuntimeError("scene vector down")
+            self.indexed_records.append(kwargs)
+
+    vector_store = FlakySceneVectorStore()
+    processor = MemoryProcessor(store, vector_store, RuleBasedMemoryCurator())
+
+    assert processor.drain_pending_jobs(max_jobs=10, now="2099-01-01T00:00:00Z") == 10
+
+    assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:00:30Z") == 0
+
+    closed_scene_ids = [
+        scene.scene_id for scene in store.list_closed_scenes("world-a", "SV001")
+    ]
+    indexed_scene_ids = [
+        record["memory_id"]
+        for record in vector_store.indexed_records
+        if record["record_kind"] == "perspective_scene"
+    ]
+    assert indexed_scene_ids == closed_scene_ids
+
+
 def test_processor_retries_job_when_vector_indexing_fails(tmp_path: Path):
     store = MemoryStore(tmp_path / "town.db", short_limit=10)
     _, _, job = store.record_observation(
@@ -306,3 +443,42 @@ def test_processor_retries_job_when_vector_indexing_fails(tmp_path: Path):
     assert retried.status == "retryable"
     assert retried.attempt_count == 1
     assert retried.last_error == "vector down"
+
+
+def test_processor_uses_exponential_retry_backoff(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    _, _, job = store.record_observation(
+        world_id="world-a",
+        npc_id="SV001",
+        event_type="dialogue_turn",
+        acquisition_mode="heard",
+        perceived_content="Mira said the east bridge closes during neon storms.",
+    )
+
+    class FailingVectorStore:
+        def upsert_phase2_record(self, **kwargs):
+            raise RuntimeError("vector down")
+
+    processor = MemoryProcessor(
+        store,
+        FailingVectorStore(),
+        RuleBasedMemoryCurator(),
+        retry_delay_seconds=60,
+    )
+
+    assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:00:00Z") == 1
+    first_retry = store.get_job(job.job_id)
+    assert first_retry.available_at == "2099-01-01T00:01:00+00:00"
+
+    assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:01:00Z") == 1
+    second_retry = store.get_job(job.job_id)
+    assert second_retry.available_at == "2099-01-01T00:03:00+00:00"
+    assert second_retry.attempt_count == 2
+
+
+def _list_job_ids(store: MemoryStore) -> list[str]:
+    with store._connect() as connection:
+        rows = connection.execute(
+            "SELECT job_id FROM memory_processing_jobs ORDER BY created_at ASC, job_id ASC"
+        ).fetchall()
+    return [row["job_id"] for row in rows]

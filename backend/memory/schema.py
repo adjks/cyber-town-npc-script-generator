@@ -140,6 +140,7 @@ CREATE TABLE IF NOT EXISTS perspective_scenes (
     unresolved_threads_json TEXT NOT NULL DEFAULT '[]',
     evidence_memory_ids_json TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+    vector_indexed_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

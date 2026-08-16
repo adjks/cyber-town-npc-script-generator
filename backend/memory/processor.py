@@ -25,12 +25,14 @@ class MemoryProcessor:
         *,
         max_attempts: int = 3,
         retry_delay_seconds: int = 60,
+        retry_backoff_cap_seconds: int = 3600,
     ):
         self.memory_store = memory_store
         self.vector_store = vector_store
         self.curator = curator
         self.max_attempts = max_attempts
         self.retry_delay_seconds = retry_delay_seconds
+        self.retry_backoff_cap_seconds = retry_backoff_cap_seconds
 
     def drain_pending_jobs(
         self,
@@ -40,15 +42,17 @@ class MemoryProcessor:
     ) -> int:
         processed = 0
         claim_time = now or self._utc_now()
+        self._index_unindexed_closed_scenes(indexed_at=claim_time)
         for _ in range(max_jobs):
             job = self.memory_store.claim_next_job(claim_time)
             if job is None:
                 break
             processed += 1
             try:
+                self._index_unindexed_closed_scenes(indexed_at=claim_time)
                 self._process_job(job, now=claim_time)
             except Exception as exc:
-                retry_at = self._retry_time(claim_time)
+                retry_at = self._retry_time(job, claim_time)
                 self.memory_store.retry_job(
                     job.job_id,
                     str(exc),
@@ -91,10 +95,10 @@ class MemoryProcessor:
             npc_id=observation.observer_npc_id,
             location_id=event.location_id,
             atoms=active_atoms,
-            now=now,
+            now=event.occurred_at or observation.created_at or now,
         )
         for scene in closed_scenes:
-            self._index_scene(scene)
+            self._index_scene(scene, indexed_at=now)
 
         self.memory_store.complete_job(job.job_id)
 
@@ -114,7 +118,7 @@ class MemoryProcessor:
             source_event_id=atom.source_event_id,
         )
 
-    def _index_scene(self, scene: PerspectiveScene) -> None:
+    def _index_scene(self, scene: PerspectiveScene, *, indexed_at: str) -> None:
         self.vector_store.upsert_phase2_record(
             memory_id=scene.scene_id,
             world_id=scene.world_id,
@@ -129,10 +133,19 @@ class MemoryProcessor:
             lifecycle_status="active",
             source_event_id=None,
         )
+        self.memory_store.mark_scene_indexed(scene.scene_id, indexed_at)
 
-    def _retry_time(self, now: str) -> str:
+    def _index_unindexed_closed_scenes(self, *, indexed_at: str) -> None:
+        for scene in self.memory_store.list_unindexed_closed_scenes():
+            self._index_scene(scene, indexed_at=indexed_at)
+
+    def _retry_time(self, job, now: str) -> str:
         parsed = self._parse_utc(now)
-        return (parsed + timedelta(seconds=self.retry_delay_seconds)).isoformat()
+        delay_seconds = min(
+            self.retry_delay_seconds * (2**job.attempt_count),
+            self.retry_backoff_cap_seconds,
+        )
+        return (parsed + timedelta(seconds=delay_seconds)).isoformat()
 
     @staticmethod
     def _utc_now() -> str:
