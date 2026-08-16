@@ -27,6 +27,13 @@ def _env_bool_or_default(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _positive_int_or_default(name: str, default: int) -> int:
+    value = int(_env_or_default(name, str(default)))
+    if value <= 0:
+        raise ValueError(f"{name} must be positive")
+    return value
+
+
 def _resolve_pi_agent_dir(backend_dir: Path, value: Optional[Path | str]) -> Path:
     default_dir = backend_dir / "pi_agent"
     candidate = Path(value) if value else default_dir
@@ -80,6 +87,11 @@ class Settings:
     memory_phase2_enabled: Optional[bool] = None
     memory_worker_max_jobs: Optional[int] = None
     memory_worker_lease_seconds: Optional[int] = None
+    pi_reaction_pool_size: Optional[int] = None
+    reaction_queue_max_size: Optional[int] = None
+    reaction_task_timeout_seconds: Optional[int] = None
+    reaction_ttl_seconds: Optional[int] = None
+    reaction_fallback_enabled: Optional[bool] = None
 
     def __post_init__(self) -> None:
         self.backend_dir = Path(self.backend_dir)
@@ -142,6 +154,26 @@ class Settings:
             self.memory_worker_lease_seconds = int(
                 _env_or_default("MEMORY_WORKER_LEASE_SECONDS", "300")
             )
+        if self.pi_reaction_pool_size is None:
+            self.pi_reaction_pool_size = _positive_int_or_default("PI_REACTION_POOL_SIZE", 4)
+        elif self.pi_reaction_pool_size <= 0:
+            raise ValueError("PI_REACTION_POOL_SIZE must be positive")
+        if self.reaction_queue_max_size is None:
+            self.reaction_queue_max_size = _positive_int_or_default("REACTION_QUEUE_MAX_SIZE", 32)
+        elif self.reaction_queue_max_size <= 0:
+            raise ValueError("REACTION_QUEUE_MAX_SIZE must be positive")
+        if self.reaction_task_timeout_seconds is None:
+            self.reaction_task_timeout_seconds = _positive_int_or_default(
+                "REACTION_TASK_TIMEOUT_SECONDS", 8
+            )
+        elif self.reaction_task_timeout_seconds <= 0:
+            raise ValueError("REACTION_TASK_TIMEOUT_SECONDS must be positive")
+        if self.reaction_ttl_seconds is None:
+            self.reaction_ttl_seconds = _positive_int_or_default("REACTION_TTL_SECONDS", 6)
+        elif self.reaction_ttl_seconds <= 0:
+            raise ValueError("REACTION_TTL_SECONDS must be positive")
+        if self.reaction_fallback_enabled is None:
+            self.reaction_fallback_enabled = _env_bool_or_default("REACTION_FALLBACK_ENABLED", True)
 
     @property
     def data_path(self) -> Path:

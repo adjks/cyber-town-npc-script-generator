@@ -27,6 +27,11 @@ CONFIG_ENV_VARS = (
     "MEMORY_PHASE2_ENABLED",
     "MEMORY_WORKER_MAX_JOBS",
     "MEMORY_WORKER_LEASE_SECONDS",
+    "PI_REACTION_POOL_SIZE",
+    "REACTION_QUEUE_MAX_SIZE",
+    "REACTION_TASK_TIMEOUT_SECONDS",
+    "REACTION_TTL_SECONDS",
+    "REACTION_FALLBACK_ENABLED",
 )
 
 
@@ -49,6 +54,31 @@ def test_settings_plan_defaults(tmp_path: Path):
     assert settings.memory_phase2_enabled is False
     assert settings.memory_worker_max_jobs == 4
     assert settings.memory_worker_lease_seconds == 300
+    assert settings.pi_reaction_pool_size == 4
+    assert settings.reaction_queue_max_size == 32
+    assert settings.reaction_task_timeout_seconds == 8
+    assert settings.reaction_ttl_seconds == 6
+    assert settings.reaction_fallback_enabled is True
+
+
+def test_settings_reads_reaction_env_and_rejects_non_positive(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("PI_REACTION_POOL_SIZE", "2")
+    monkeypatch.setenv("REACTION_QUEUE_MAX_SIZE", "9")
+    monkeypatch.setenv("REACTION_TASK_TIMEOUT_SECONDS", "3")
+    monkeypatch.setenv("REACTION_TTL_SECONDS", "12")
+    monkeypatch.setenv("REACTION_FALLBACK_ENABLED", "false")
+
+    settings = Settings(backend_dir=tmp_path)
+
+    assert settings.pi_reaction_pool_size == 2
+    assert settings.reaction_queue_max_size == 9
+    assert settings.reaction_task_timeout_seconds == 3
+    assert settings.reaction_ttl_seconds == 12
+    assert settings.reaction_fallback_enabled is False
+
+    monkeypatch.setenv("REACTION_TTL_SECONDS", "0")
+    with pytest.raises(ValueError, match="REACTION_TTL_SECONDS"):
+        Settings(backend_dir=tmp_path)
 
 
 def test_settings_defaults_to_local_pi_agent(tmp_path: Path):
