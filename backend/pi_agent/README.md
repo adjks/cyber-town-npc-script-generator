@@ -22,3 +22,6 @@ The checked-in defaults are local-only:
 - `PI_AGENT_DIR=backend/pi_agent`
 
 Keep real `models.json` files and credentials untracked.
+
+The Python backend still keeps its existing LangChain runtime dependencies during Task 1.
+Remove them only when Task 3 replaces the runtime with the local Pi bridge.
