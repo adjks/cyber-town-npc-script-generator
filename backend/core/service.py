@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import logging
 import uuid
+from datetime import datetime, timezone, timedelta
 from typing import Any
 
 try:
@@ -244,6 +245,7 @@ class NPCService:
 
     def trigger_reactions(self, event_id: str, world_id: str):
         """Create a running batch from persisted direct observations only."""
+        self._purge_reaction_batches()
         event = self.memory_store.get_world_event(world_id, event_id)
         if event is None:
             raise LookupError("world event not found")
@@ -263,13 +265,21 @@ class NPCService:
             }
             self._ensure_reactions()
             create_batch = getattr(self._orchestrator, "create_batch", None)
-            batch = create_batch(event) if create_batch else ReactionBatch(
+            if create_batch:
+                try:
+                    batch = create_batch(event, self.settings.reaction_task_timeout_seconds, self.settings.reaction_ttl_seconds)
+                except TypeError:
+                    batch = create_batch(event)
+            else:
+                batch = ReactionBatch(
                 reaction_batch_id=f"rb_{uuid.uuid4().hex}", world_id=world_id,
                 source_event_id=event_id, observer_npc_ids=observer_ids,
-            )
+                expires_at=datetime.now(timezone.utc) + timedelta(seconds=self.settings.reaction_task_timeout_seconds + self.settings.reaction_ttl_seconds),
+                )
             self.reaction_batches[batch.reaction_batch_id] = batch
             self._reaction_batches_by_event[key] = batch
             self._reaction_pending[key] = event
+            self._audit_reaction("batch_started", batch)
             return batch
 
     def run_reaction_batch(self, event_id: str, world_id: str) -> None:
@@ -285,12 +295,40 @@ class NPCService:
             with self._runtime_lock:
                 self.reaction_batches[completed.reaction_batch_id] = completed
                 self._reaction_batches_by_event[key] = completed
-        except Exception:
+            self._audit_reaction("batch_terminal", completed)
+        except Exception as exc:
             logger.exception("Reaction batch failed: event_id=%s", event_id)
-            failed = batch.model_copy(update={"status": "failed"})
+            failed = batch.model_copy(update={
+                "status": "failed",
+                "expires_at": datetime.now(timezone.utc) + timedelta(seconds=self.settings.reaction_ttl_seconds),
+            })
             with self._runtime_lock:
                 self.reaction_batches[batch.reaction_batch_id] = failed
                 self._reaction_batches_by_event[key] = failed
+            self._on_reaction_event("reaction.batch.completed", failed)
+            self._audit_reaction("batch_terminal", failed, error_type=type(exc).__name__)
+
+    def _purge_reaction_batches(self, now: datetime | None = None) -> None:
+        current = now or datetime.now(timezone.utc)
+        with self._runtime_lock:
+            expired = [key for key, batch in self._reaction_batches_by_event.items() if batch.expires_at <= current]
+            for key in expired:
+                batch = self._reaction_batches_by_event.pop(key)
+                self.reaction_batches.pop(batch.reaction_batch_id, None)
+                self._reaction_pending.pop(key, None)
+
+    def _audit_reaction(self, event: str, batch: Any, *, error_type: str | None = None, reaction: Any | None = None) -> None:
+        payload = {"event": event, "reaction_batch_id": batch.reaction_batch_id, "world_id": batch.world_id,
+                   "status": batch.status, "observer_count": len(batch.observer_npc_ids)}
+        if error_type:
+            payload["error_type"] = error_type
+        if reaction is not None:
+            payload["origin"] = reaction.origin
+            payload["duration_ms"] = reaction.duration_ms
+        try:
+            self.audit_logger.log({"reaction": payload})
+        except Exception:
+            logger.warning("Reaction audit write failed: event=%s", event)
 
     @property
     def reaction_store(self) -> EphemeralReactionStore:
@@ -301,6 +339,7 @@ class NPCService:
         return self._reaction_store
 
     def get_existing_reaction_batch(self, batch_id: str):
+        self._purge_reaction_batches()
         return self.reaction_batches.get(batch_id)
 
     @property
@@ -329,6 +368,8 @@ class NPCService:
             "reaction": reaction.model_dump(mode="json") if reaction is not None else None,
         }
         self.broker.broadcast_from_thread(batch.world_id, payload)
+        if reaction is not None:
+            self._audit_reaction("reaction", batch, reaction=reaction)
 
     async def aclose(self) -> None:
         broker = self._broker

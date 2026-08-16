@@ -22,12 +22,20 @@ class ReactionBatch(BaseModel):
     status: Literal["running", "completed", "failed"] = "running"
     observer_npc_ids: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    expires_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
     @field_validator("created_at")
     @classmethod
     def require_aware_created_at(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("created_at must include a timezone")
+        return value
+
+    @field_validator("expires_at")
+    @classmethod
+    def require_aware_expires_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("expires_at must include a timezone")
         return value
 
 

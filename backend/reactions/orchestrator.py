@@ -58,10 +58,10 @@ class ReactionOrchestrator:
             if self._closed:
                 raise RuntimeError("reaction orchestrator is shut down")
         observers = list(dict.fromkeys(event.observers))
-        batch = batch or self.create_batch(event)
+        batch = batch or self.create_batch(event, self.task_timeout_seconds, self.ttl_seconds)
         self._emit("reaction.batch.started", batch)
         if not observers:
-            completed = batch.model_copy(update={"status": "completed"})
+            completed = self._completed(batch)
             self._emit("reaction.batch.completed", completed)
             return completed
 
@@ -79,7 +79,7 @@ class ReactionOrchestrator:
             future.add_done_callback(lambda _future: self._capacity.release())
             futures[future] = npc_id
         if not futures:
-            completed = batch.model_copy(update={"status": "completed"})
+            completed = self._completed(batch)
             self._emit("reaction.batch.completed", completed)
             return completed
         done, pending = wait(futures, timeout=self.task_timeout_seconds)
@@ -93,18 +93,27 @@ class ReactionOrchestrator:
             npc_id = futures[future]
             future.cancel()
             self._fallback_put(batch, npc_id)
-        completed = batch.model_copy(update={"status": "completed"})
+        completed = self._completed(batch)
         self._emit("reaction.batch.completed", completed)
         return completed
 
     @staticmethod
-    def create_batch(event: WorldEvent) -> ReactionBatch:
+    def create_batch(event: WorldEvent, timeout_seconds: float = 0, ttl_seconds: float = 0) -> ReactionBatch:
+        now = datetime.now(timezone.utc)
         return ReactionBatch(
             reaction_batch_id=f"rb_{uuid.uuid4().hex}",
             world_id=event.world_id,
             source_event_id=event.event_id,
             observer_npc_ids=list(dict.fromkeys(event.observers)),
+            created_at=now,
+            expires_at=now + timedelta(seconds=timeout_seconds + ttl_seconds),
         )
+
+    def _completed(self, batch: ReactionBatch) -> ReactionBatch:
+        return batch.model_copy(update={
+            "status": "completed",
+            "expires_at": datetime.now(timezone.utc) + timedelta(seconds=self.ttl_seconds),
+        })
 
     def _run_one(self, batch: ReactionBatch, event: WorldEvent, npc_id: str) -> EphemeralReaction:
         client = None

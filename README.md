@@ -93,7 +93,7 @@ Python 后端会将锁文件安装的本地 Pi 作为本机子进程启动，并
 
 ### 多 NPC PI 反应触发（只读）
 
-`POST /world-events/{event_id}/reactions` 只接受可信 server 生成的 world HMAC token（不要让浏览器自行生成或保存 secret），并要求 `world_id` 与 token 匹配。服务从该 `world_id` 下持久化的 World Event 和 direct observer Observation 读取上下文；未知事件、跨世界事件或没有 observer 时安全返回 404，不会枚举其他 NPC 数据。响应为 HTTP 202，立即返回 `running` batch；实际 orchestrator 在 FastAPI `BackgroundTasks` 中运行，异常只记录脱敏日志。对同一事件，未过期的 running batch 会被幂等复用；完成或过期后才允许新 batch。
+`POST /world-events/{event_id}/reactions` 只接受可信 server 生成的 world HMAC token（不要让浏览器自行生成或保存 secret），并要求 `world_id` 与 token 匹配。服务从该 `world_id` 下持久化的 World Event 和 direct observer Observation 读取上下文；未知事件、跨世界事件或没有 observer 时安全返回 404，不会枚举其他 NPC 数据。响应为 HTTP 202，立即返回 `running` batch；实际 orchestrator 在 FastAPI `BackgroundTasks` 中运行，异常只记录脱敏日志并广播 `reaction.batch.completed`（`status=failed`）。batch 有 timezone-aware `expires_at`：running 包含 timeout+TTL，terminal 刷新为 TTL；过期 batch 会在 trigger/lookup/get 前清理，GET 返回 404。对同一事件，未过期的 running batch 会被幂等复用；完成或过期后才允许新 batch。
 
 配置项如下：`PI_REACTION_POOL_SIZE`（Pi worker pool）、`REACTION_QUEUE_MAX_SIZE`（队列容量）、`REACTION_TASK_TIMEOUT_SECONDS`（单任务超时）、`REACTION_TTL_SECONDS`（反应结果 TTL）、`REACTION_FALLBACK_ENABLED`（失败时是否生成 idle fallback）、`REACTION_STREAM_SECRET` 和 `REACTION_STREAM_TOKEN_TTL_SECONDS`（HMAC secret/token TTL）。测试使用 fake pool/client，不连接真实 Pi。
 

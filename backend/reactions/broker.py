@@ -31,8 +31,8 @@ class ReactionEvent(BaseModel):
         if self.type in {"reaction.batch.started", "reaction.batch.completed"}:
             if self.batch is None or self.reaction is not None:
                 raise ValueError("batch events require only batch payload")
-            expected_status = "running" if self.type.endswith("started") else "completed"
-            if self.batch.status != expected_status:
+            expected_status = "running" if self.type.endswith("started") else {"completed", "failed"}
+            if self.batch.status not in ({expected_status} if isinstance(expected_status, str) else expected_status):
                 raise ValueError("batch status does not match event type")
             if self.batch.world_id != self.world_id or self.batch.reaction_batch_id != self.reaction_batch_id:
                 raise ValueError("batch identity does not match event")

@@ -118,6 +118,8 @@ def test_reaction_event_requires_typed_payload_and_matching_origin():
         ReactionEvent(type="reaction.batch.started", world_id="world-1", reaction_batch_id="wrong", batch=batch)
     with pytest.raises(ValueError):
         ReactionEvent(type="reaction.batch.completed", world_id="world-1", reaction_batch_id="rb-1", batch=batch)
+    failed = batch.model_copy(update={"status": "failed"})
+    assert ReactionEvent(type="reaction.batch.completed", world_id="world-1", reaction_batch_id="rb-1", batch=failed).batch.status == "failed"
 
 
 def test_query_does_not_initialize_reaction_components():
