@@ -61,6 +61,17 @@ pip install -r backend/requirements.txt
 
 ### 3. 配置本地 Pi 模型服务
 
+Pi 运行时需要 Node.js 22.19.0 或更新版本。先在 `backend/pi_agent` 使用锁文件安装 Pi 依赖：
+
+```powershell
+cd backend\pi_agent
+npm ci --ignore-scripts
+Copy-Item models.json.example models.json
+cd ..\..
+```
+
+`models.json` 只应填写本地模型 ID、loopback 端口和本机占位密钥；项目不提供远程默认模型，不需要提交该文件。
+
 在 `backend/.env` 中创建本地配置：
 
 ```env
@@ -72,7 +83,9 @@ PI_API_KEY=local
 PI_AGENT_DIR=backend/pi_agent
 ```
 
-`PI_BASE_URL` 必须指向本机 loopback 的 OpenAI 兼容服务。请勿提交真实 API 密钥或本地 `models.json`。
+`PI_BASE_URL` 必须指向本机 loopback 的 OpenAI 兼容服务，例如 `http://127.0.0.1:11434/v1`。不要提交真实 API 密钥、本地 `models.json` 或任何 Pi 凭据。
+
+Python 后端会将 Pi 作为本机子进程启动，并通过 stdin/stdout JSON-RPC 调用 `pi --mode rpc --no-session`；不会启动远程 bridge，也不会监听 Pi 网络端口。默认部署不启用 Pi 文件、终端、网络工具或扩展，除非你明确信任本地环境并主动打开这些能力。Pi 不可用、配置错误、超时、子进程退出或返回无效 JSON 时，`POST /chat` 返回 HTTP 503 和脱敏后的 `Pi runtime unavailable` 错误。
 
 ### 4. 启动后端
 

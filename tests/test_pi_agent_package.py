@@ -72,3 +72,41 @@ def test_readme_describes_pi_runtime_after_task_three():
     assert "langchain" not in readme
     assert "LangChain runtime dependencies" not in pi_readme
     assert "Pi" in readme
+
+
+def test_runtime_docs_describe_local_pi_deployment_contract():
+    readme = (ROOT_DIR / "README.md").read_text(encoding="utf-8")
+    pi_readme = (PI_AGENT_DIR / "README.md").read_text(encoding="utf-8")
+    design = (
+        ROOT_DIR
+        / "docs"
+        / "superpowers"
+        / "specs"
+        / "2026-08-16-pi-agent-runtime-design.md"
+    ).read_text(encoding="utf-8")
+    env_example = (ROOT_DIR / "backend" / ".env.example").read_text(encoding="utf-8")
+    combined = "\n".join([readme, pi_readme, design, env_example])
+    combined_lower = combined.lower()
+
+    required_phrases = [
+        "Node.js 22.19.0 or newer",
+        "npm ci --ignore-scripts",
+        "models.json.example` to `models.json",
+        "http://127.0.0.1:11434/v1",
+        "loopback",
+        "stdin/stdout JSON-RPC",
+        "503",
+        "Do not commit",
+    ]
+
+    for phrase in required_phrases:
+        assert phrase in combined
+
+    for phrase in [
+        "does not ship with a remote default model",
+        "do not enable pi tools or extensions",
+    ]:
+        assert phrase in combined_lower
+
+    assert "npm install --ignore-scripts" not in combined
+    assert "langchain runtime" not in combined.lower()
