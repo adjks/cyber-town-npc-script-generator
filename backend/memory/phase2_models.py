@@ -87,7 +87,7 @@ class MemoryAtom(BaseModel):
     importance: float = Field(ge=0.0, le=1.0)
     emotional_valence: float = Field(ge=-1.0, le=1.0)
     emotion: dict[str, object] = Field(default_factory=dict)
-    visibility: VisibilityScope = "private_memory"
+    visibility_scope: VisibilityScope = "private_memory"
     lifecycle_status: LifecycleStatus = "active"
     version: int = Field(default=1, ge=1)
     dedupe_key: str | None = None
@@ -124,5 +124,5 @@ class AtomCandidate(BaseModel):
     importance: float = Field(ge=0.0, le=1.0)
     emotional_valence: float = Field(ge=-1.0, le=1.0)
     emotion: dict[str, object] = Field(default_factory=dict)
-    visibility: VisibilityScope = "private_memory"
+    visibility_scope: VisibilityScope = "private_memory"
     dedupe_key: str | None = None
