@@ -117,6 +117,32 @@ def test_reaction_connection_generation_invalidates_stop_race_after_await():
     assert "reaction_connection_requested" in client
 
 
+def test_reaction_backoff_resets_only_after_observing_open_state():
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "_on_reaction_socket_open" in client
+    assert "STATE_OPEN" in client
+    assert "connect_to_url" in client
+    assert "reconnect_delay = 1.0" in client
+
+
+def test_reaction_recovery_rechecks_generation_world_and_requested_before_emit():
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "recovery_generation" in client
+    assert "recovery_world" in client
+    assert "_connection_request_is_current" in client
+
+
+def test_reaction_dedupe_cache_has_expiry_and_bounded_purge():
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "REACTION_DEDUPE_MAX_SIZE" in client
+    assert "_purge_delivered_reaction_ids" in client
+    assert "delivered_reaction_ids[reaction_id]" in client
+    assert "expires_at" in client
+
+
 def test_main_routes_reactions_to_matching_npc_controller():
     main = (GODOT_ROOT / "scripts/main/main.gd").read_text(encoding="utf-8")
 

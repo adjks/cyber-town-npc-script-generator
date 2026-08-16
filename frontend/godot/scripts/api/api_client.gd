@@ -34,6 +34,7 @@ var request_generation: int = 0
 
 const TOKEN_REFRESH_MARGIN_SECONDS: float = 10.0
 const MAX_RECONNECT_DELAY_SECONDS: float = 16.0
+const REACTION_DEDUPE_MAX_SIZE: int = 512
 
 
 func _ready() -> void:
@@ -52,6 +53,7 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
+	_purge_delivered_reaction_ids()
 	if not reaction_connection_requested:
 		return
 	if _now_seconds() < reconnect_at:
@@ -68,7 +70,7 @@ func _process(_delta: float) -> void:
 	if state == WebSocketPeer.STATE_OPEN:
 		if not reaction_socket_connected:
 			reaction_socket_connected = true
-			_recover_active_batches()
+			_on_reaction_socket_open()
 		while reaction_socket.get_available_packet_count() > 0:
 			_handle_reaction_packet(reaction_socket.get_packet())
 	elif state == WebSocketPeer.STATE_CLOSED:
@@ -218,8 +220,15 @@ func _open_reaction_socket() -> void:
 		reaction_error.emit("Reaction WebSocket connection failed: %s" % error)
 		_schedule_reconnect()
 		return
+	reconnect_at = 0.0
+
+
+func _on_reaction_socket_open() -> void:
+	# A successful connect_to_url only starts the handshake. Reset backoff once
+	# polling observes STATE_OPEN, and only on that transition.
 	reconnect_delay = 1.0
 	reconnect_at = 0.0
+	_recover_active_batches()
 
 
 func _handle_reaction_packet(packet: PackedByteArray) -> void:
@@ -259,8 +268,12 @@ func _reaction_token_needs_refresh() -> bool:
 
 
 func _recover_active_batches() -> void:
+	var recovery_generation := connection_generation
+	var recovery_world := reaction_world
 	for batch_id in active_batches.keys():
 		var response: Dictionary = await get_reaction_batch(str(batch_id))
+		if not _reaction_stream_is_current(recovery_generation, recovery_world):
+			return
 		if not response.get("ok", false):
 			var response_status := int(response.get("status_code", 0))
 			if response_status == 404 or response_status == 410:
@@ -274,21 +287,52 @@ func _recover_active_batches() -> void:
 			var recovered: Dictionary = reaction_variant
 			if _reaction_is_expired(recovered):
 				continue
+			if not _reaction_stream_is_current(recovery_generation, recovery_world):
+				return
 			_emit_reaction_once(recovered, str(recovered.get("origin", "pi")) == "fallback")
 		var batch_status := str(batch.get("status", ""))
 		if batch_status == "completed" or batch_status == "failed" or _batch_is_expired(batch):
 			active_batches.erase(batch_id)
 
 
+func _reaction_stream_is_current(recovery_generation: int, recovery_world: String) -> bool:
+	return reaction_connection_requested and connection_generation == recovery_generation and reaction_world == recovery_world
+
+
 func _emit_reaction_once(reaction: Dictionary, fallback: bool) -> void:
+	_purge_delivered_reaction_ids()
 	var reaction_id := str(reaction.get("reaction_id", ""))
-	if reaction_id.is_empty() or delivered_reaction_ids.has(reaction_id):
+	if reaction_id.is_empty():
 		return
-	delivered_reaction_ids[reaction_id] = true
+	if delivered_reaction_ids.has(reaction_id):
+		return
+	var expiry := Time.get_unix_time_from_datetime_string(str(reaction.get("expires_at", "")))
+	if expiry <= 0:
+		expiry = _now_seconds() + 60.0
+	delivered_reaction_ids[reaction_id] = expiry
+	_purge_delivered_reaction_ids()
 	if fallback:
 		reaction_fallback.emit(reaction)
 	else:
 		reaction_ready.emit(reaction)
+
+
+func _purge_delivered_reaction_ids() -> void:
+	var now := _now_seconds()
+	for reaction_id in delivered_reaction_ids.keys():
+		if float(delivered_reaction_ids[reaction_id]) <= now:
+			delivered_reaction_ids.erase(reaction_id)
+	while delivered_reaction_ids.size() > REACTION_DEDUPE_MAX_SIZE:
+		var oldest_id = null
+		var oldest_expiry := INF
+		for reaction_id in delivered_reaction_ids.keys():
+			var expiry := float(delivered_reaction_ids[reaction_id])
+			if expiry < oldest_expiry:
+				oldest_expiry = expiry
+				oldest_id = reaction_id
+		if oldest_id == null:
+			break
+		delivered_reaction_ids.erase(oldest_id)
 
 
 func _reaction_is_expired(reaction: Dictionary) -> bool:
