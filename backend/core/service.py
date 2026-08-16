@@ -16,6 +16,10 @@ try:
     from backend.memory.vector_store import HashEmbeddingProvider, VectorMemoryStore
     from backend.models import ChatRequest
     from backend.provider.pi_rpc import PiRpcClient, PiRuntimeError
+    from backend.reactions.broker import ReactionBroker
+    from backend.reactions.orchestrator import ReactionOrchestrator
+    from backend.reactions.pool import PiAgentPool
+    from backend.reactions.store import EphemeralReactionStore
     from backend.town.batch_generator import BatchStatusGenerator
     from backend.town.relationship_manager import RelationshipManager
     from backend.town.state_manager import TownStateManager
@@ -32,6 +36,10 @@ except ImportError:
     from memory.vector_store import HashEmbeddingProvider, VectorMemoryStore
     from models import ChatRequest
     from provider.pi_rpc import PiRpcClient, PiRuntimeError
+    from reactions.broker import ReactionBroker
+    from reactions.orchestrator import ReactionOrchestrator
+    from reactions.pool import PiAgentPool
+    from reactions.store import EphemeralReactionStore
     from town.batch_generator import BatchStatusGenerator
     from town.relationship_manager import RelationshipManager
     from town.state_manager import TownStateManager
@@ -64,6 +72,11 @@ class NPCService:
         self._pi_client = None
         self._runtime_lock = threading.RLock()
         self._closed = False
+        self._reaction_pool = None
+        self._reaction_store = None
+        self._orchestrator = None
+        self._broker = None
+        self.reaction_batches = {}
         self.dialogue_logger = DialogueLogger(settings.logs_dir)
         self.audit_logger = AuditLogger(settings.logs_dir)
         self.state_manager = TownStateManager(
@@ -175,9 +188,102 @@ class NPCService:
     def get_relationship(self, player_id: str, npc_id: str):
         return self.relationship_manager.get(player_id, npc_id)
 
+    @property
+    def broker(self) -> ReactionBroker:
+        with self._runtime_lock:
+            if self._broker is None:
+                self._broker = ReactionBroker()
+            return self._broker
+
+    def _ensure_reactions(self) -> None:
+        if self._orchestrator is not None:
+            return
+        with self._runtime_lock:
+            if self._orchestrator is not None:
+                return
+            self._reaction_store = EphemeralReactionStore()
+            self._reaction_pool = PiAgentPool(
+                self.settings.pi_reaction_pool_size,
+                lambda: PiRpcClient(self.settings),
+            )
+            self._orchestrator = ReactionOrchestrator(
+                pool=self._reaction_pool,
+                store=self._reaction_store,
+                persona_provider=lambda npc_id: self.registry.get_npc(npc_id),
+                observation_provider=lambda *_args: {},
+                blackboard_provider=lambda *_args: {},
+                memory_provider=lambda *_args: [],
+                queue_max_size=self.settings.reaction_queue_max_size,
+                task_timeout_seconds=self.settings.reaction_task_timeout_seconds,
+                ttl_seconds=self.settings.reaction_ttl_seconds,
+                fallback_enabled=self.settings.reaction_fallback_enabled,
+            )
+
+    @property
+    def reaction_store(self) -> EphemeralReactionStore:
+        self._ensure_reactions()
+        return self._reaction_store
+
+    @property
+    def orchestrator(self) -> ReactionOrchestrator:
+        self._ensure_reactions()
+        return self._orchestrator
+
+    def react(self, event: Any):
+        """Run an observer reaction and stream only validated public results."""
+        self._ensure_reactions()
+        self.broker.broadcast_from_thread(
+            event.world_id,
+            {"type": "batch.started", "world_id": event.world_id},
+        )
+        batch = self._orchestrator.react(event)
+        self.reaction_batches[batch.reaction_batch_id] = batch
+        for item in self._reaction_store.get_batch(batch.reaction_batch_id):
+            self.broker.broadcast_from_thread(
+                event.world_id,
+                {
+                    "type": "reaction.fallback" if item.origin == "fallback" else "reaction.ready",
+                    "world_id": event.world_id,
+                    "reaction_batch_id": batch.reaction_batch_id,
+                    "reaction": item.model_dump(mode="json"),
+                },
+            )
+        self.broker.broadcast_from_thread(
+            event.world_id,
+            {
+                "type": "batch.completed",
+                "world_id": event.world_id,
+                "reaction_batch_id": batch.reaction_batch_id,
+                "batch": batch.model_dump(mode="json"),
+            },
+        )
+        return batch
+
     def close(self) -> None:
         with self._runtime_lock:
+            if self._closed:
+                return
             self._closed = True
+            orchestrator = self._orchestrator
+            pool = self._reaction_pool
+            broker = getattr(self, "_broker", None)
+            self._orchestrator = None
+            self._reaction_pool = None
+            self._broker = None
+            if orchestrator is not None:
+                orchestrator.close()
+            if pool is not None:
+                pool.close()
+            if broker is not None:
+                # No websocket loop should outlive the service.  This is a
+                # synchronous close path; schedule cleanup when possible.
+                try:
+                    import asyncio
+                    loop = getattr(broker, "_loop", None)
+                    if loop is not None and not loop.is_closed():
+                        asyncio.run_coroutine_threadsafe(broker.close(), loop)
+                except Exception:
+                    pass
             pi_client = self._pi_client
             self._pi_client = None
             if pi_client is not None:

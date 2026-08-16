@@ -6,7 +6,7 @@ import sys
 import threading
 from pathlib import Path
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_ROOT.parent
@@ -96,6 +96,32 @@ def create_app(service=None) -> FastAPI:
                     "message": "Local Pi runtime is unavailable.",
                 },
             ) from exc
+
+    @app.websocket("/ws/reactions/{world_id}")
+    async def reaction_socket(websocket: WebSocket, world_id: str):
+        service = current_service()
+        broker = service.broker
+        await broker.connect(world_id, websocket)
+        try:
+            while True:
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await broker.disconnect(world_id, websocket)
+
+    @app.get("/reaction-batches/{batch_id}")
+    def get_reaction_batch(batch_id: str, world_id: str):
+        service = current_service()
+        batch = getattr(service, "reaction_batches", {}).get(batch_id)
+        if batch is None or batch.world_id != world_id:
+            raise HTTPException(status_code=404, detail="Reaction batch not found")
+        store = getattr(service, "reaction_store", None)
+        reactions = store.get_batch(batch_id) if store is not None else []
+        return {
+            "batch": batch.model_dump(mode="json"),
+            "reactions": [item.model_dump(mode="json") for item in reactions],
+        }
 
     return app
 
