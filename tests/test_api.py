@@ -8,6 +8,7 @@ from httpx import Request
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.main import create_app
+from backend.provider.pi_rpc import PiRuntimeError
 
 
 class FakeService:
@@ -62,6 +63,19 @@ class FakeLLMConnectionErrorService(FakeService):
         raise APIConnectionError(request=Request("POST", "https://example.test/v1/chat/completions"))
 
 
+class FakePiErrorService(FakeService):
+    def chat(self, request):
+        raise PiRuntimeError("local pi failed with secret sk-test-123")
+
+
+class FakeClosableService(FakeService):
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
 def test_health_route():
     client = TestClient(create_app(FakeService()))
 
@@ -99,6 +113,29 @@ def test_chat_openai_connection_error_returns_frontend_safe_json():
 
     assert response.status_code == 503
     assert response.json()["detail"]["error"] == "LLM connection failed"
+
+
+def test_chat_pi_runtime_error_returns_safe_503_without_diagnostics():
+    client = TestClient(create_app(FakePiErrorService()))
+
+    response = client.post(
+        "/chat", json={"npc_id": "SV001", "player_id": "P1", "message": "hello"}
+    )
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["error"] == "Pi runtime unavailable"
+    assert "sk-test-123" not in str(detail)
+    assert "local pi failed" not in str(detail)
+
+
+def test_app_shutdown_closes_service_runtime():
+    service = FakeClosableService()
+
+    with TestClient(create_app(service)):
+        assert service.closed is False
+
+    assert service.closed is True
 
 
 def test_status_route_is_not_shadowed_by_npc_id_route():

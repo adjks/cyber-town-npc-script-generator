@@ -40,8 +40,15 @@ def test_registry_lockfile_packages_include_integrity():
     assert missing_integrity == []
 
 
-def test_langchain_runtime_dependencies_remain_until_task_three():
+def test_langchain_runtime_dependencies_are_removed_after_task_three():
     requirements = (ROOT_DIR / "backend" / "requirements.txt").read_text().splitlines()
 
-    assert "langchain" in requirements
-    assert "langchain-openai" in requirements
+    assert "langchain" not in requirements
+    assert "langchain-openai" not in requirements
+
+
+def test_agent_runtime_has_no_langchain_imports_after_task_three():
+    source = (ROOT_DIR / "backend" / "agents.py").read_text()
+
+    assert "langchain" not in source.lower()
+    assert "ChatOpenAI" not in source

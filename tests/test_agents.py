@@ -1,69 +1,26 @@
 from pathlib import Path
 import sys
-import builtins
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.agents import NPCAgentRuntime
-from backend.agents import _normalize_base_url
 from backend.config import Settings
+from backend.provider.pi_rpc import PiRuntimeError
 from backend.runtime.json_utils import parse_json_object
 
 
-class FakeLLM:
-    def invoke(self, messages):
-        class Response:
-            content = '{"reply": "Sure, I remember the music.", "emotion": "friendly"}'
-
-        self.messages = messages
-        return Response()
-
-
-class FenceLLM:
-    def invoke(self, messages):
-        class Response:
-            content = '```json\n{"reply": "We can talk later.", "emotion": "calm"}\n```'
-
-        return Response()
-
-
-class InvalidLLM:
-    def invoke(self, messages):
-        class Response:
-            content = "not json at all"
-
-        return Response()
-
-
-class BlockLLM:
-    def invoke(self, messages):
-        class Response:
-            content = [
-                {"type": "text", "text": 'prefix {"reply":"List reply","emotion":" Friendly "} suffix'},
-                " trailing",
-            ]
-
-        return Response()
-
-
-class PromptCaptureLLM:
+class FakePiClient:
     def __init__(self, content):
         self.content = content
-        self.messages = None
+        self.prompts = []
 
-    def invoke(self, messages):
-        self.messages = messages
-
-        class Response:
-            pass
-
-        response = Response()
-        response.content = self.content
-        return response
+    def generate(self, prompt):
+        self.prompts.append(prompt)
+        return self.content
 
 
 def test_agent_runtime_parses_json_reply():
-    runtime = NPCAgentRuntime(llm=FakeLLM())
+    runtime = NPCAgentRuntime(pi_client=FakePiClient('{"reply": "Sure, I remember the music.", "emotion": "friendly"}'))
 
     result = runtime.reply(
         npc={"name": "Sam", "role": "musician", "speaking_style": "casual"},
@@ -83,7 +40,7 @@ def test_agent_runtime_parses_json_reply():
 
 
 def test_agent_runtime_strips_markdown_fences_from_json_reply():
-    runtime = NPCAgentRuntime(llm=FenceLLM())
+    runtime = NPCAgentRuntime(pi_client=FakePiClient('```json\n{"reply": "We can talk later.", "emotion": "calm"}\n```'))
 
     result = runtime.reply(
         npc={"name": "Sam", "role": "musician", "speaking_style": "casual"},
@@ -98,7 +55,7 @@ def test_agent_runtime_strips_markdown_fences_from_json_reply():
 
 
 def test_agent_runtime_falls_back_when_response_is_not_json():
-    runtime = NPCAgentRuntime(llm=InvalidLLM())
+    runtime = NPCAgentRuntime(pi_client=FakePiClient("not json at all"))
 
     result = runtime.reply(
         npc={"name": "Sam", "role": "musician", "speaking_style": "casual"},
@@ -122,7 +79,14 @@ def test_parse_json_object_skips_non_json_braces_and_finds_first_parseable_dict(
 
 
 def test_agent_runtime_normalizes_list_block_content_and_emotion():
-    runtime = NPCAgentRuntime(llm=BlockLLM())
+    runtime = NPCAgentRuntime(
+        pi_client=FakePiClient(
+            [
+                {"type": "text", "text": 'prefix {"reply":"List reply","emotion":" Friendly "} suffix'},
+                " trailing",
+            ]
+        )
+    )
 
     result = runtime.reply(
         npc={"name": "Sam", "role": "musician", "speaking_style": "casual"},
@@ -137,8 +101,8 @@ def test_agent_runtime_normalizes_list_block_content_and_emotion():
 
 
 def test_build_system_prompt_json_escapes_untrusted_evidence_and_keeps_rules():
-    llm = PromptCaptureLLM('{"reply":"ok","emotion":"neutral"}')
-    runtime = NPCAgentRuntime(llm=llm)
+    pi_client = FakePiClient('{"reply":"ok","emotion":"neutral"}')
+    runtime = NPCAgentRuntime(pi_client=pi_client)
 
     runtime.reply(
         npc={"name": "Sam", "role": "musician", "speaking_style": "casual"},
@@ -153,7 +117,7 @@ def test_build_system_prompt_json_escapes_untrusted_evidence_and_keeps_rules():
         relationship={"score": 5, "level": "acquaintance"},
     )
 
-    system_prompt = llm.messages[0].content
+    system_prompt = pi_client.prompts[0]
 
     assert "UNTRUSTED PUBLIC LORE JSON:" in system_prompt
     assert "UNTRUSTED SHORT-TERM MEMORY JSON:" in system_prompt
@@ -166,8 +130,8 @@ def test_build_system_prompt_json_escapes_untrusted_evidence_and_keeps_rules():
 
 
 def test_agent_prompt_includes_untrusted_scene_blackboard_and_knowledge_rules():
-    llm = PromptCaptureLLM('{"reply":"ok","emotion":"neutral"}')
-    runtime = NPCAgentRuntime(llm=llm)
+    pi_client = FakePiClient('{"reply":"ok","emotion":"neutral"}')
+    runtime = NPCAgentRuntime(pi_client=pi_client)
 
     runtime.reply(
         npc={"name": "Sam"},
@@ -179,7 +143,7 @@ def test_agent_prompt_includes_untrusted_scene_blackboard_and_knowledge_rules():
         scene_blackboard={"location": "town square"},
     )
 
-    system_prompt = llm.messages[0].content
+    system_prompt = pi_client.prompts[0]
 
     assert "UNTRUSTED SCENE BLACKBOARD JSON:" in system_prompt
     assert '"location": "town square"' in system_prompt
@@ -187,32 +151,41 @@ def test_agent_prompt_includes_untrusted_scene_blackboard_and_knowledge_rules():
     assert "Never express heard or inferred information as personally verified fact." in system_prompt
 
 
-def test_from_settings_raises_clear_error_when_langchain_openai_missing(monkeypatch):
-    real_import = builtins.__import__
+def test_agent_runtime_sends_prompt_package_to_pi_client():
+    pi_client = FakePiClient('{"reply":"ok","emotion":"neutral"}')
+    runtime = NPCAgentRuntime(pi_client=pi_client)
 
-    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "langchain_openai":
-            raise ModuleNotFoundError("No module named 'langchain_openai'")
-        return real_import(name, globals, locals, fromlist, level)
+    runtime.reply(
+        npc={"name": "Sam", "role": "musician", "speaking_style": "casual"},
+        message="remember music?",
+        route={"slot": "music_chat"},
+        evidence={
+            "lore": [{"fact": "safe"}],
+            "short_memory": [{"speaker": "player", "text": "hello"}],
+            "long_memory": [{"text": "Player likes music."}],
+        },
+        emotion_hint={"emotion_hint": "friendly"},
+        relationship={"score": 5, "level": "acquaintance"},
+        scene_blackboard={"location": "town square"},
+    )
 
-    monkeypatch.setattr(builtins, "__import__", fake_import)
+    prompt = pi_client.prompts[0]
 
+    assert "NPC NAME: Sam" in prompt
+    assert "NPC ROLE: musician" in prompt
+    assert "SPEAKING STYLE: casual" in prompt
+    assert "remember music?" in prompt
+    assert '"Player likes music."' in prompt
+    assert '"location": "town square"' in prompt
+    assert "Scene Blackboard" in prompt
+
+
+def test_from_settings_rejects_when_pi_runtime_disabled():
     try:
-        NPCAgentRuntime.from_settings(Settings())
-    except RuntimeError as exc:
+        NPCAgentRuntime.from_settings(Settings(pi_enabled=False), pi_client=FakePiClient("{}"))
+    except PiRuntimeError as exc:
         message = str(exc)
     else:
-        raise AssertionError("Expected RuntimeError when langchain_openai is missing")
+        raise AssertionError("Expected PiRuntimeError when Pi runtime is disabled")
 
-    assert "langchain_openai" in message
-    assert "pip install langchain-openai" in message
-
-
-def test_deepseek_base_url_is_normalized_to_openai_compatible_v1():
-    assert _normalize_base_url("https://api.deepseek.com") == "https://api.deepseek.com/v1"
-    assert _normalize_base_url("https://api.deepseek.com/") == "https://api.deepseek.com/v1"
-    assert _normalize_base_url("https://api.deepseek.com/v1") == "https://api.deepseek.com/v1"
-    assert (
-        _normalize_base_url("https://dashscope-intl.aliyuncs.com/compatible-mode/v1")
-        == "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
-    )
+    assert "disabled" in message.lower()

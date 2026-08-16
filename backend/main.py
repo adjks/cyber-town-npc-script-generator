@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import sys
 from pathlib import Path
 
@@ -15,14 +16,26 @@ try:
     from backend.config import Settings
     from backend.core.service import NPCService
     from backend.models import ChatRequest
+    from backend.provider.pi_rpc import PiRuntimeError
 except ImportError:
     from config import Settings
     from core.service import NPCService
     from models import ChatRequest
+    from provider.pi_rpc import PiRuntimeError
 
 
 def create_app(service=None) -> FastAPI:
-    app = FastAPI(title="Cyber Town Backend")
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            yield
+        finally:
+            active_service = app.state.service
+            close = getattr(active_service, "close", None)
+            if close is not None:
+                close()
+
+    app = FastAPI(title="Cyber Town Backend", lifespan=lifespan)
     app.state.service = service
     app.state.settings = Settings()
 
@@ -61,6 +74,14 @@ def create_app(service=None) -> FastAPI:
     def chat(request: ChatRequest):
         try:
             return current_service().chat(request)
+        except PiRuntimeError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "Pi runtime unavailable",
+                    "message": "Local Pi runtime is unavailable.",
+                },
+            ) from exc
         except RuntimeError as exc:
             message = str(exc)
             if "langchain_openai" in message or "LLM" in message or "API key" in message:
