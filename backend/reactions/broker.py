@@ -5,7 +5,8 @@ import logging
 from typing import Any, Literal
 
 from fastapi import WebSocket
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from .models import EphemeralReaction, ReactionBatch
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +20,21 @@ class ReactionEvent(BaseModel):
     ]
     world_id: str | None = None
     reaction_batch_id: str | None = None
-    batch: dict[str, Any] | None = None
-    reaction: dict[str, Any] | None = None
+    batch: ReactionBatch | None = None
+    reaction: EphemeralReaction | None = None
+
+    @model_validator(mode="after")
+    def validate_payload(self) -> "ReactionEvent":
+        if self.type in {"reaction.batch.started", "reaction.batch.completed"}:
+            if self.batch is None or self.reaction is not None:
+                raise ValueError("batch events require only batch payload")
+        else:
+            if self.reaction is None or self.batch is not None:
+                raise ValueError("reaction events require only reaction payload")
+            expected = "fallback" if self.type == "reaction.fallback" else "pi"
+            if self.reaction.origin != expected:
+                raise ValueError("reaction origin does not match event type")
+        return self
 
 
 class ReactionBroker:

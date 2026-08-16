@@ -37,7 +37,7 @@ def test_websocket_receives_validated_event_and_worlds_are_isolated():
         with client.websocket_connect("/ws/reactions/world-1") as first:
             with client.websocket_connect("/ws/reactions/world-2") as second:
                 app.state.service.broker.broadcast_from_thread(
-                    "world-1", {"type": "reaction.ready", "world_id": "world-1", "reaction_batch_id": "rb-1"}
+                    "world-1", {"type": "reaction.ready", "world_id": "world-1", "reaction_batch_id": "rb-1", "reaction": reaction().model_dump(mode="json")}
                 )
                 assert first.receive_json()["type"] == "reaction.ready"
                 second.send_json({"ignored": True})
@@ -85,6 +85,23 @@ def test_broker_rejects_world_mismatch_and_unknown_event_fields():
         await broker.broadcast("world-1", {"type": "reaction.ready", "world_id": "world-1", "internal_error": "secret"})
     asyncio.run(check())
     assert sent == []
+
+
+def test_reaction_event_requires_typed_payload_and_matching_origin():
+    from backend.reactions.broker import ReactionEvent
+    batch = ReactionBatch(reaction_batch_id="rb-1", world_id="world-1", source_event_id="evt")
+    item = reaction()
+    assert ReactionEvent(type="reaction.batch.started", world_id="world-1", batch=batch).model_dump(mode="json")["batch"]["reaction_batch_id"] == "rb-1"
+    assert ReactionEvent(type="reaction.ready", world_id="world-1", reaction=item).reaction is item
+    import pytest
+    with pytest.raises(ValueError):
+        ReactionEvent(type="reaction.ready", world_id="world-1", reaction={"secret": "x"})
+    with pytest.raises(ValueError):
+        ReactionEvent(type="reaction.ready", world_id="world-1", reaction=item.model_copy(update={"origin": "fallback"}))
+    with pytest.raises(ValueError):
+        ReactionEvent(type="reaction.batch.started", world_id="world-1")
+    with pytest.raises(ValueError):
+        ReactionEvent(type="reaction.batch.started", world_id="world-1", batch=batch, reaction=item)
 
 
 def test_query_does_not_initialize_reaction_components():

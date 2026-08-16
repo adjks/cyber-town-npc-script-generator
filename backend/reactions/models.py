@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 ALLOWED_ACTIONS = frozenset(
@@ -15,6 +15,7 @@ ALLOWED_EXPRESSIONS = frozenset(
 
 
 class ReactionBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     reaction_batch_id: str
     world_id: str
     source_event_id: str
@@ -31,6 +32,7 @@ class ReactionBatch(BaseModel):
 
 
 class EphemeralReaction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     reaction_id: str
     reaction_batch_id: str
     npc_id: str

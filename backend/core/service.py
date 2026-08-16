@@ -238,12 +238,13 @@ class NPCService:
     def react(self, event: Any):
         """Run an observer reaction and stream only validated public results."""
         self._ensure_reactions()
-        self.broker.broadcast_from_thread(
-            event.world_id,
-            {"type": "reaction.batch.started", "world_id": event.world_id},
-        )
         batch = self._orchestrator.react(event)
         self.reaction_batches[batch.reaction_batch_id] = batch
+        self.broker.broadcast_from_thread(
+            event.world_id,
+            {"type": "reaction.batch.started", "world_id": event.world_id,
+             "batch": batch.model_dump(mode="json")},
+        )
         for item in self._reaction_store.get_batch(batch.reaction_batch_id):
             self.broker.broadcast_from_thread(
                 event.world_id,
