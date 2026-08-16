@@ -230,8 +230,8 @@ class NPCService:
                 store=self._reaction_store,
                 persona_provider=lambda npc_id: self.registry.get_npc(npc_id),
                 observation_provider=self._reaction_observation,
-                blackboard_provider=lambda *_args: {},
-                memory_provider=lambda *_args: [],
+                blackboard_provider=self._reaction_blackboard,
+                memory_provider=self._reaction_memory,
                 queue_max_size=self.settings.reaction_queue_max_size,
                 task_timeout_seconds=self.settings.reaction_task_timeout_seconds,
                 ttl_seconds=self.settings.reaction_ttl_seconds,
@@ -242,6 +242,23 @@ class NPCService:
     def _reaction_observation(self, world_id: str, npc_id: str, event_id: str):
         observation = getattr(self, "_reaction_observations", {}).get((world_id, event_id, npc_id))
         return observation or {}
+
+    def _reaction_blackboard(self, world_id: str, npc_id: str) -> dict[str, Any]:
+        board = self.memory_store.get_scene_blackboard(world_id, npc_id)
+        return board.model_dump(mode="json") if board is not None else {}
+
+    def _reaction_memory(self, world_id: str, npc_id: str, allowed_scopes: set[str]) -> list[dict[str, Any]]:
+        allowed = {"private_memory", "public_knowledge"}.intersection(allowed_scopes)
+        atoms = [atom for atom in self.memory_store.list_active_atoms(world_id, npc_id)
+                 if atom.lifecycle_status == "active" and atom.visibility_scope in allowed]
+        atoms.sort(key=lambda atom: (atom.importance, atom.created_at), reverse=True)
+        return [
+            {"memory_id": atom.memory_id, "content": atom.content, "memory_type": atom.memory_type,
+             "epistemic_status": atom.epistemic_status, "confidence": atom.confidence,
+             "importance": atom.importance, "visibility_scope": atom.visibility_scope,
+             "source_event_id": atom.source_event_id, "source_observation_id": atom.source_observation_id}
+            for atom in atoms[:5]
+        ]
 
     def trigger_reactions(self, event_id: str, world_id: str):
         """Create a running batch from persisted direct observations only."""
@@ -311,11 +328,14 @@ class NPCService:
     def _purge_reaction_batches(self, now: datetime | None = None) -> None:
         current = now or datetime.now(timezone.utc)
         with self._runtime_lock:
-            expired = [key for key, batch in self._reaction_batches_by_event.items() if batch.expires_at <= current]
-            for key in expired:
-                batch = self._reaction_batches_by_event.pop(key)
-                self.reaction_batches.pop(batch.reaction_batch_id, None)
-                self._reaction_pending.pop(key, None)
+            expired_ids = {batch.reaction_batch_id for batch in self.reaction_batches.values()
+                           if batch.expires_at <= current}
+            for batch_id in expired_ids:
+                self.reaction_batches.pop(batch_id, None)
+            for key, batch in list(self._reaction_batches_by_event.items()):
+                if batch.reaction_batch_id in expired_ids or batch.expires_at <= current:
+                    self._reaction_batches_by_event.pop(key, None)
+                    self._reaction_pending.pop(key, None)
 
     def _audit_reaction(self, event: str, batch: Any, *, error_type: str | None = None, reaction: Any | None = None) -> None:
         payload = {"event": event, "reaction_batch_id": batch.reaction_batch_id, "world_id": batch.world_id,
@@ -349,6 +369,7 @@ class NPCService:
 
     def react(self, event: Any):
         """Run an observer reaction; orchestrator emits lifecycle events."""
+        self._purge_reaction_batches()
         self._ensure_reactions()
         batch = self._orchestrator.react(event)
         self.reaction_batches[batch.reaction_batch_id] = batch

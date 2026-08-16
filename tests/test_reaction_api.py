@@ -37,6 +37,41 @@ def fake_service(batch, item):
     )
 
 
+def _trigger_service(tmp_path, *, with_observer=True):
+    from backend.config import Settings
+    from backend.core.service import NPCService
+    from backend.memory.store import MemoryStore
+    settings = Settings(backend_dir=tmp_path, reaction_stream_secret="secret")
+    service = NPCService.__new__(NPCService)
+    service.settings = settings
+    service.memory_store = MemoryStore(settings.sqlite_path, 10)
+    service._runtime_lock = __import__("threading").RLock()
+    service._closed = False
+    service._reaction_pool = None
+    service._reaction_store = None
+    service._broker = None
+    service._reaction_pending = {}
+    service._reaction_observations = {}
+    service._reaction_batches_by_event = {}
+    service.reaction_batches = {}
+    service.registry = SimpleNamespace(get_npc=lambda npc_id: {"npc_id": npc_id})
+    service.audit_logger = SimpleNamespace(log=lambda payload: None)
+    service._ensure_reactions = lambda: None
+    event, _, _ = service.memory_store.record_observation(
+        world_id="world-1", npc_id="npc-1", event_type="noise", content={"x": 1},
+        acquisition_mode="observed", perceived_content="a noise",
+        observers=["npc-1"] if with_observer else [],
+    )
+    service._orchestrator = SimpleNamespace(
+        create_batch=lambda event, *args: ReactionBatch(
+            reaction_batch_id="rb-running", world_id=event.world_id,
+            source_event_id=event.event_id, observer_npc_ids=event.observers,
+            expires_at=datetime.now(timezone.utc) + timedelta(seconds=30)),
+        react=lambda event, batch=None: batch,
+    )
+    return service, event
+
+
 def test_websocket_receives_validated_event_and_worlds_are_isolated():
     app = configured_app()
     with TestClient(app) as client:
@@ -187,30 +222,7 @@ def test_service_close_stops_orchestrator_before_pool(monkeypatch):
 
 
 def test_trigger_endpoint_returns_running_batch_and_is_idempotent(tmp_path):
-    from backend.config import Settings
-    from backend.core.service import NPCService
-    from backend.memory.store import MemoryStore
-    settings = Settings(backend_dir=tmp_path, reaction_stream_secret="secret")
-    service = NPCService.__new__(NPCService)
-    service.settings = settings
-    service.memory_store = MemoryStore(settings.sqlite_path, 10)
-    event, observation, _ = service.memory_store.record_observation(
-        world_id="world-1", npc_id="npc-1", event_type="noise", content={"x": 1},
-        acquisition_mode="observed", perceived_content="a noise", observers=["npc-1"],
-    )
-    service._runtime_lock = __import__("threading").RLock()
-    service._closed = False
-    service._orchestrator = None
-    service._reaction_pool = None
-    service._reaction_store = None
-    service._broker = None
-    service.reaction_batches = {}
-    service._reaction_batches_by_event = {}
-    service.registry = SimpleNamespace(get_npc=lambda npc_id: {"npc_id": npc_id})
-    service._ensure_reactions = lambda: None
-    service._orchestrator = SimpleNamespace(create_batch=lambda event: ReactionBatch(
-        reaction_batch_id="rb-running", world_id=event.world_id, source_event_id=event.event_id,
-        observer_npc_ids=event.observers), react=lambda event, batch=None: None)
+    service, event = _trigger_service(tmp_path)
     first = service.trigger_reactions(event.event_id, "world-1")
     second = service.trigger_reactions(event.event_id, "world-1")
     assert first is second
@@ -218,14 +230,53 @@ def test_trigger_endpoint_returns_running_batch_and_is_idempotent(tmp_path):
 
 
 def test_trigger_endpoint_rejects_unknown_or_wrong_world(tmp_path):
-    from backend.config import Settings
-    from backend.core.service import NPCService
-    from backend.memory.store import MemoryStore
-    settings = Settings(backend_dir=tmp_path, reaction_stream_secret="secret")
-    service = NPCService.__new__(NPCService)
-    service.settings = settings
-    service.memory_store = MemoryStore(settings.sqlite_path, 10)
+    service, _ = _trigger_service(tmp_path)
     service._reaction_batches_by_event = {}
     import pytest
     with pytest.raises(LookupError):
         service.trigger_reactions("missing", "world-1")
+
+
+def test_post_reactions_returns_202_and_registers_background_task(monkeypatch):
+    from backend.main import create_app
+    from backend.reactions.broker import ReactionBroker
+    batch = ReactionBatch(reaction_batch_id="rb-post", world_id="world-1", source_event_id="evt", observer_npc_ids=["npc-1"], expires_at=datetime.now(timezone.utc) + timedelta(seconds=30))
+    calls = []
+    service = SimpleNamespace(
+        settings=SimpleNamespace(reaction_stream_secret="secret", reaction_stream_token_ttl_seconds=60),
+        trigger_reactions=lambda event_id, world_id: batch,
+        run_reaction_batch=lambda event_id, world_id: calls.append((event_id, world_id)),
+        close=lambda: None,
+    )
+    app = create_app(service)
+    app.state.settings.reaction_stream_secret = "secret"
+    token = ReactionBroker.world_token("secret", "world-1")
+    with TestClient(app) as client:
+        response = client.post(f"/world-events/evt/reactions?world_id=world-1&token={token}")
+    assert response.status_code == 202
+    assert response.json()["status"] == "running"
+    assert calls == [("evt", "world-1")]
+
+
+def test_post_reactions_rejects_invalid_token_and_safe_lookup_errors():
+    from backend.main import create_app
+    from backend.reactions.broker import ReactionBroker
+    service = SimpleNamespace(
+        settings=SimpleNamespace(reaction_stream_secret="secret", reaction_stream_token_ttl_seconds=60),
+        trigger_reactions=lambda event_id, world_id: (_ for _ in ()).throw(LookupError("not found")),
+        close=lambda: None,
+    )
+    app = create_app(service)
+    app.state.settings.reaction_stream_secret = "secret"
+    token = ReactionBroker.world_token("secret", "world-1")
+    with TestClient(app) as client:
+        assert client.post("/world-events/evt/reactions?world_id=world-1").status_code == 403
+        assert client.post(f"/world-events/evt/reactions?world_id=world-2&token={token}").status_code == 403
+        assert client.post(f"/world-events/evt/reactions?world_id=world-1&token={token}").status_code == 404
+
+
+def test_post_reactions_only_uses_direct_observer_batch():
+    service, event = _trigger_service(Path.cwd() / "test-temp")
+    batch = service.trigger_reactions(event.event_id, "world-1")
+    assert batch.observer_npc_ids == ["npc-1"]
+    assert service.memory_store.get_relationship("world-1", "npc-1")["score"] == 0
