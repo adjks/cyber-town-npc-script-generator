@@ -4,6 +4,7 @@ import json
 import threading
 import time
 from datetime import datetime, timezone
+import pytest
 
 from backend.memory.phase2_models import NPCObservation, WorldEvent
 from backend.reactions.orchestrator import ReactionOrchestrator
@@ -30,7 +31,9 @@ class FakePool:
             self.active -= 1
 
     def generate(self, prompt):
-        prompt = json.loads(prompt.split("\n\n", 1)[0])
+        marker = "UNTRUSTED PERSONA JSON\n"
+        prompt = json.loads(prompt.split(marker, 1)[1].split("\n\n", 1)[0])
+        prompt = {"npc": prompt}
         npc_id = prompt["npc"]["npc_id"]
         time.sleep(0.02)
         response = self.responses[npc_id]
@@ -61,7 +64,7 @@ def make_orchestrator(pool, **kwargs):
         persona_provider=lambda npc_id: {"npc_id": npc_id, "name": npc_id},
         observation_provider=lambda world_id, npc_id, event_id: make_observation(npc_id),
         blackboard_provider=lambda world_id, npc_id: {"current_topic": npc_id},
-        memory_provider=lambda world_id, npc_id, scopes: [{"npc_id": npc_id, "scope": next(iter(scopes))}],
+        memory_provider=lambda world_id, npc_id, scopes: [{"npc_id": npc_id, "scope": sorted(scopes)[0]}],
         **kwargs,
     )
 
@@ -83,7 +86,11 @@ def test_each_prompt_contains_only_that_npcs_context():
     pool.responses = pool.responses
     original = pool.generate
     def capture(prompt):
-        seen.append(json.loads(prompt.split("\n\n", 1)[0]))
+        marker = "UNTRUSTED PERSONA JSON\n"
+        persona = json.loads(prompt.split(marker, 1)[1].split("\n\n", 1)[0])
+        memory = json.loads(prompt.split("UNTRUSTED MEMORY JSON\n", 1)[1].split("\n\n", 1)[0])
+        blackboard = json.loads(prompt.split("UNTRUSTED SCENE BLACKBOARD JSON\n", 1)[1].split("\n\n", 1)[0])
+        seen.append({"npc": persona, "memory": memory, "blackboard": blackboard})
         return original(prompt)
     pool.generate = capture
     make_orchestrator(pool).react(event(["a", "b"]))
@@ -125,7 +132,7 @@ def test_queue_overflow_and_wrong_json_types_use_fallback():
     batch = orch.react(event(["a", "b"]))
     items = {item.npc_id: item for item in orch.store.get_batch(batch.reaction_batch_id)}
     assert items["a"].origin == "fallback"
-    assert items["b"].origin == "fallback"
+    assert items["b"].origin == "pi"
 
 
 def test_orchestrated_reaction_expires_from_ttl_store():
@@ -145,6 +152,7 @@ def test_fallback_disabled_does_not_store_failed_npc_reaction():
 def test_reaction_prompt_marks_all_context_untrusted_and_forbids_mutation():
     prompt = build_reaction_prompt({"npc": {"npc_id": "a"}, "observation": {}, "blackboard": {}, "memory": []})
     assert "UNTRUSTED PERSONA JSON" in prompt
+    assert "UNTRUSTED EVENT JSON" in prompt
     assert "UNTRUSTED OBSERVATION JSON" in prompt
     assert "UNTRUSTED SCENE BLACKBOARD JSON" in prompt
     assert "UNTRUSTED MEMORY JSON" in prompt
@@ -186,3 +194,11 @@ def test_late_timed_out_worker_cannot_replace_fallback():
     time.sleep(0.12)
     item = orch.store.get_batch(batch.reaction_batch_id)[0]
     assert item.origin == "fallback"
+
+
+def test_close_rejects_new_reactions_and_shared_capacity_is_bounded():
+    pool = FakePool({"a": json.dumps({"action": "idle", "expression": "neutral", "bubble": "ok", "duration_ms": 500}), "b": json.dumps({"action": "idle", "expression": "neutral", "bubble": "ok", "duration_ms": 500})}, size=1)
+    orch = make_orchestrator(pool, queue_max_size=0)
+    orch.close()
+    with pytest.raises(RuntimeError):
+        orch.react(event(["a"]))

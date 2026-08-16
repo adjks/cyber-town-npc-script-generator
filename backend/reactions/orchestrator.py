@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
+import threading
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -41,9 +42,16 @@ class ReactionOrchestrator:
         self.task_timeout_seconds = max(0.0, task_timeout_seconds)
         self.ttl_seconds = max(0.0, ttl_seconds)
         self.fallback_enabled = fallback_enabled
-        self._timed_out: set[str] = set()
+        pool_size = int(getattr(pool, "size", 1))
+        self._executor = ThreadPoolExecutor(max_workers=max(1, pool_size), thread_name_prefix="reaction")
+        self._capacity = threading.BoundedSemaphore(max(1, pool_size + self.queue_max_size))
+        self._closed = False
+        self._state_lock = threading.Lock()
 
     def react(self, event: WorldEvent) -> ReactionBatch:
+        with self._state_lock:
+            if self._closed:
+                raise RuntimeError("reaction orchestrator is shut down")
         observers = list(dict.fromkeys(event.observers))
         batch = ReactionBatch(
             reaction_batch_id=f"rb_{uuid.uuid4().hex}",
@@ -56,13 +64,19 @@ class ReactionOrchestrator:
 
         # A bounded executor is the explicit queue boundary. Items beyond it
         # receive fallback immediately and cannot consume worker capacity.
-        accepted = observers[: self.queue_max_size]
-        for npc_id in observers[self.queue_max_size :]:
-            self._fallback_put(batch, npc_id)
-
-        workers = max(1, min(len(accepted), int(getattr(self.pool, "size", len(accepted)))))
-        executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="reaction")
-        futures = {executor.submit(self._run_one, batch, event, npc_id): npc_id for npc_id in accepted}
+        accepted = []
+        for npc_id in observers:
+            if self._capacity.acquire(blocking=False):
+                accepted.append(npc_id)
+            else:
+                self._fallback_put(batch, npc_id)
+        futures = {}
+        for npc_id in accepted:
+            future = self._executor.submit(self._run_one, batch, event, npc_id)
+            future.add_done_callback(lambda _future: self._capacity.release())
+            futures[future] = npc_id
+        if not futures:
+            return batch.model_copy(update={"status": "completed"})
         done, pending = wait(futures, timeout=self.task_timeout_seconds)
         for future in done:
             npc_id = futures[future]
@@ -73,9 +87,7 @@ class ReactionOrchestrator:
         for future in pending:
             npc_id = futures[future]
             future.cancel()
-            self._timed_out.add(npc_id)
             self._fallback_put(batch, npc_id)
-        executor.shutdown(wait=False, cancel_futures=True)
         return batch.model_copy(update={"status": "completed"})
 
     def _run_one(self, batch: ReactionBatch, event: WorldEvent, npc_id: str) -> EphemeralReaction:
@@ -141,6 +153,15 @@ class ReactionOrchestrator:
 
     def _put(self, reaction: EphemeralReaction) -> None:
         self.store.put(reaction)
+
+    def close(self) -> None:
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+    shutdown = close
 
 
 def _json_default(value: Any) -> Any:

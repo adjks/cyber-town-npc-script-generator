@@ -9,7 +9,7 @@ from backend.runtime.json_utils import parse_json_object
 def build_reaction_prompt(context: dict) -> str:
     """Build a read-only reaction prompt with explicitly untrusted context."""
     blocks = []
-    labels = (("PERSONA", "npc"), ("OBSERVATION", "observation"),
+    labels = (("EVENT", "event"), ("PERSONA", "npc"), ("OBSERVATION", "observation"),
               ("SCENE BLACKBOARD", "blackboard"), ("MEMORY", "memory"))
     for label, key in labels:
         blocks.append(f"UNTRUSTED {label} JSON\n{json.dumps(context.get(key, {}), ensure_ascii=False, default=_prompt_json)}")
@@ -19,9 +19,7 @@ def build_reaction_prompt(context: dict) -> str:
         "This is presentation-only: you must not modify or claim to modify position, relationships, plot, world state, or memory. "
         "Output exactly one strict JSON object with exactly four keys: action, expression, bubble, duration_ms."
     )
-    # Keep a machine-readable context envelope for the local Pi adapter, then
-    # repeat each section with the security labels visible to the model.
-    return json.dumps(context, ensure_ascii=False, default=_prompt_json) + "\n\n" + "\n\n".join(blocks)
+    return "\n\n".join(blocks)
 
 
 def _prompt_json(value):
