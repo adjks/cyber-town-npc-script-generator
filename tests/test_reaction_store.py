@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import pytest
+from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 
-from backend.reactions.models import EphemeralReaction
+from backend.reactions.models import EphemeralReaction, ReactionBatch
 from backend.reactions.store import EphemeralReactionStore
 
 
@@ -17,15 +19,16 @@ def make_reaction(**overrides) -> EphemeralReaction:
         "duration_ms": 3500,
         "origin": "pi",
         "status": "ready",
-        "expires_at": 20.0,
+        "expires_at": datetime(2026, 1, 1, 0, 0, 20, tzinfo=timezone.utc),
     }
     values.update(overrides)
     return EphemeralReaction(**values)
 
 
 def test_reaction_store_expires_results():
-    store = EphemeralReactionStore(clock=lambda: 10.0)
-    reaction = make_reaction(expires_at=9.0)
+    now = datetime(2026, 1, 1, 0, 0, 10, tzinfo=timezone.utc)
+    store = EphemeralReactionStore(clock=lambda: now)
+    reaction = make_reaction(expires_at=datetime(2026, 1, 1, 0, 0, 9, tzinfo=timezone.utc))
 
     store.put(reaction)
 
@@ -33,9 +36,10 @@ def test_reaction_store_expires_results():
 
 
 def test_reaction_store_returns_unexpired_reactions_by_batch():
-    store = EphemeralReactionStore(clock=lambda: 10.0)
-    store.put(make_reaction(reaction_id="live", expires_at=11.0))
-    store.put(make_reaction(reaction_id="expired", expires_at=10.0))
+    now = datetime(2026, 1, 1, 0, 0, 10, tzinfo=timezone.utc)
+    store = EphemeralReactionStore(clock=lambda: now)
+    store.put(make_reaction(reaction_id="live", expires_at=now.replace(second=11)))
+    store.put(make_reaction(reaction_id="expired", expires_at=now))
     store.put(make_reaction(reaction_id="other", reaction_batch_id="batch-2"))
 
     assert [item.reaction_id for item in store.get_batch("batch-1")] == ["live"]
@@ -55,3 +59,44 @@ def test_reaction_model_enforces_bubble_and_duration_bounds():
         make_reaction(duration_ms=99)
     with pytest.raises(ValueError):
         make_reaction(duration_ms=10001)
+
+
+def test_reaction_model_rejects_naive_timestamps():
+    with pytest.raises(ValueError, match="timezone"):
+        make_reaction(expires_at=datetime(2026, 1, 1))
+    with pytest.raises(ValueError, match="timezone"):
+        ReactionBatch(
+            reaction_batch_id="batch-1",
+            world_id="world-1",
+            source_event_id="event-1",
+            created_at=datetime(2026, 1, 1),
+        )
+
+
+def test_reaction_store_uses_utc_expiration_boundary():
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store = EphemeralReactionStore(clock=lambda: now)
+    store.put(make_reaction(expires_at=now))
+    assert store.get("rx-1") is None
+
+
+def test_reaction_store_batch_order_is_stable_and_duplicate_id_overwrites():
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store = EphemeralReactionStore(clock=lambda: now)
+    store.put(make_reaction(reaction_id="z", npc_id="npc-2", expires_at=now.replace(second=1)))
+    store.put(make_reaction(reaction_id="a", npc_id="npc-1", expires_at=now.replace(second=1)))
+    store.put(make_reaction(reaction_id="z", npc_id="npc-3", expires_at=now.replace(second=1)))
+    assert [item.npc_id for item in store.get_batch("batch-1")] == ["npc-1", "npc-3"]
+
+
+def test_reaction_store_supports_concurrent_put_and_get():
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store = EphemeralReactionStore(clock=lambda: now)
+
+    def put(index: int) -> None:
+        store.put(make_reaction(reaction_id=f"rx-{index}", npc_id=f"npc-{index}", expires_at=now.replace(second=1)))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(put, range(20)))
+        results = list(pool.map(store.get, [f"rx-{index}" for index in range(20)]))
+    assert all(results)

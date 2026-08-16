@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import threading
-import time
 from collections.abc import Callable
+from datetime import datetime, timezone
 
 from .models import EphemeralReaction
 
@@ -10,8 +10,8 @@ from .models import EphemeralReaction
 class EphemeralReactionStore:
     """Thread-safe in-memory storage for short-lived reaction results."""
 
-    def __init__(self, clock: Callable[[], float] | None = None) -> None:
-        self._clock = clock or time.time
+    def __init__(self, clock: Callable[[], datetime] | None = None) -> None:
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._items: dict[str, EphemeralReaction] = {}
         self._lock = threading.RLock()
 
@@ -38,11 +38,14 @@ class EphemeralReactionStore:
     def get_batch(self, reaction_batch_id: str) -> list[EphemeralReaction]:
         with self._lock:
             self._purge_expired()
-            return [
+        return sorted(
+            [
                 item
                 for item in self._items.values()
                 if item.reaction_batch_id == reaction_batch_id
-            ]
+            ],
+            key=lambda item: (item.npc_id, item.reaction_id),
+        )
 
     def delete(self, reaction_id: str) -> None:
         with self._lock:
