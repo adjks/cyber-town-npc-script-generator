@@ -16,6 +16,13 @@ CONFIG_ENV_VARS = (
     "QDRANT_COLLECTION",
     "SHORT_MEMORY_LIMIT",
     "STATUS_REFRESH_SECONDS",
+    "PI_ENABLED",
+    "PI_COMMAND",
+    "PI_TIMEOUT_SECONDS",
+    "PI_MODEL",
+    "PI_BASE_URL",
+    "PI_API_KEY",
+    "PI_AGENT_DIR",
 )
 
 
@@ -35,6 +42,39 @@ def test_settings_plan_defaults(tmp_path: Path):
     assert settings.qdrant_collection == "cyber_town_memories"
     assert settings.short_memory_limit == 10
     assert settings.status_refresh_seconds == 30
+
+
+def test_settings_defaults_to_local_pi_agent(tmp_path: Path):
+    settings = Settings(backend_dir=tmp_path)
+
+    assert settings.pi_enabled is True
+    assert settings.pi_command == "pi"
+    assert settings.pi_timeout_seconds == 30
+    assert settings.pi_model == "local-model-id"
+    assert settings.pi_base_url == "http://127.0.0.1:11434/v1"
+    assert settings.pi_api_key == "local"
+    assert settings.pi_agent_dir == tmp_path / "pi_agent"
+
+
+def test_settings_reads_pi_env_overrides(monkeypatch, tmp_path: Path):
+    custom_agent_dir = tmp_path / "custom-pi-agent"
+    monkeypatch.setenv("PI_ENABLED", "false")
+    monkeypatch.setenv("PI_COMMAND", "custom-pi")
+    monkeypatch.setenv("PI_TIMEOUT_SECONDS", "45")
+    monkeypatch.setenv("PI_MODEL", "custom-model")
+    monkeypatch.setenv("PI_BASE_URL", "http://127.0.0.1:9999/v1")
+    monkeypatch.setenv("PI_API_KEY", "custom-key")
+    monkeypatch.setenv("PI_AGENT_DIR", str(custom_agent_dir))
+
+    settings = Settings(backend_dir=tmp_path)
+
+    assert settings.pi_enabled is False
+    assert settings.pi_command == "custom-pi"
+    assert settings.pi_timeout_seconds == 45
+    assert settings.pi_model == "custom-model"
+    assert settings.pi_base_url == "http://127.0.0.1:9999/v1"
+    assert settings.pi_api_key == "custom-key"
+    assert settings.pi_agent_dir == custom_agent_dir
 
 
 def test_settings_defaults_keep_storage_inside_backend(tmp_path: Path):

@@ -20,6 +20,13 @@ def _env_or_none(name: str) -> Optional[str]:
     return os.getenv(name) or None
 
 
+def _env_bool_or_default(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass
 class Settings:
     backend_dir: Path = field(default_factory=_default_backend_dir)
@@ -30,6 +37,13 @@ class Settings:
     qdrant_collection: Optional[str] = None
     short_memory_limit: Optional[int] = None
     status_refresh_seconds: Optional[float] = None
+    pi_enabled: Optional[bool] = None
+    pi_command: Optional[str] = None
+    pi_timeout_seconds: Optional[float] = None
+    pi_model: Optional[str] = None
+    pi_base_url: Optional[str] = None
+    pi_api_key: Optional[str] = None
+    pi_agent_dir: Optional[Path] = None
 
     def __post_init__(self) -> None:
         self.backend_dir = Path(self.backend_dir)
@@ -54,6 +68,27 @@ class Settings:
             self.status_refresh_seconds = int(
                 _env_or_default("STATUS_REFRESH_SECONDS", "30")
             )
+        if self.pi_enabled is None:
+            self.pi_enabled = _env_bool_or_default("PI_ENABLED", True)
+        if self.pi_command is None:
+            self.pi_command = _env_or_default("PI_COMMAND", "pi")
+        if self.pi_timeout_seconds is None:
+            self.pi_timeout_seconds = int(_env_or_default("PI_TIMEOUT_SECONDS", "30"))
+        if self.pi_model is None:
+            self.pi_model = _env_or_default("PI_MODEL", "local-model-id")
+        if self.pi_base_url is None:
+            self.pi_base_url = _env_or_default(
+                "PI_BASE_URL", "http://127.0.0.1:11434/v1"
+            )
+        if self.pi_api_key is None:
+            self.pi_api_key = _env_or_default("PI_API_KEY", "local")
+        if self.pi_agent_dir is None:
+            pi_agent_dir = os.getenv("PI_AGENT_DIR")
+            self.pi_agent_dir = (
+                Path(pi_agent_dir) if pi_agent_dir else self.backend_dir / "pi_agent"
+            )
+        else:
+            self.pi_agent_dir = Path(self.pi_agent_dir)
 
     @property
     def data_path(self) -> Path:

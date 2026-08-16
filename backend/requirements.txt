@@ -2,7 +2,5 @@ fastapi
 uvicorn[standard]
 pydantic>=2
 python-dotenv
-langchain
-langchain-openai
 qdrant-client
 pytest

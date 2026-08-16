@@ -192,6 +192,12 @@ cython_debug/
 .worktrees/
 backend/.vscode/
 backend/storage/
+backend/pi_agent/.env
+backend/pi_agent/.env.*
+!backend/pi_agent/.env.example
+backend/pi_agent/models.json
+backend/pi_agent/credentials.json
+backend/pi_agent/node_modules/
 frontend/godot/.godot/
 pytest-cache-files-*/
 pytest-temp-local*/
