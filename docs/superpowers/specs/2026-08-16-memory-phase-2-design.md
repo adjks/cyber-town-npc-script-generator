@@ -193,7 +193,7 @@ worker 为 active Atom 和 closed Perspective Scene 写入向量；payload 额�
 - worker 单任务失败：状态改为 `retryable`，记录错误和下次可运行时间；超过三次改为 `failed`。
 - Atom 向量写入失败：数据库 Atom 保留，job 保持可重试，避免“已完成但不可检索”。
 - Scene 聚合失败：Atom 处理可重试，不能生成无证据 Scene。
-- 审计字段增加 `memory_phase2`，包括 `event_id`、`observation_id`、`job_id`、是否已入队和 worker 结果（如在本轮可用）。
+- 审计字段增加 `memory_phase2`，包括 `event_id`、`observation_id`、`job_id` 和是否已入队。worker 通过响应后的 `BackgroundTasks` 运行，失败只记录服务端 warning，不改变已经返回的 `ChatResponse`。
 
 ## 测试与验收
 

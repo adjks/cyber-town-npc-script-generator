@@ -27,7 +27,7 @@
 - 修改：`backend/memory/schema.py`
 - 测试：`tests/test_memory_phase2_store.py`
 
-- [ ] **Step 1：先写失败测试。**
+- [x] **Step 1：先写失败测试。**
 
 ```python
 def test_phase_two_models_validate_observation_and_atom():
@@ -45,21 +45,21 @@ def test_phase_two_models_validate_observation_and_atom():
     assert atom.lifecycle_status == "active"
 ```
 
-- [ ] **Step 2：运行并确认 RED。**
+- [x] **Step 2：运行并确认 RED。**
 
 运行：`python -m pytest tests/test_memory_phase2_store.py -q --basetemp .pytest-tmp-task-1 -p no:cacheprovider`
 
 预期：因缺少 `backend.memory.phase2_models` 失败。
 
-- [ ] **Step 3：最小实现。**
+- [x] **Step 3：最小实现。**
 
 定义 `WorldEvent`、`NPCObservation`、`MemoryProcessingJob`、`MemoryAtom`、`PerspectiveScene`、`AtomCandidate`；枚举和字段严格匹配规格。向 `SCHEMA_SQL` 增加 `world_events`、`npc_observations`、`memory_processing_jobs`、`memory_atoms`、`perspective_scenes`，以及 job 可用时间索引和 active Atom 的部分唯一 dedupe 索引。
 
-- [ ] **Step 4：运行 GREEN。**
+- [x] **Step 4：运行 GREEN。**
 
 运行：`python -m pytest tests/test_memory_phase2_store.py -q --basetemp .pytest-tmp-task-1 -p no:cacheprovider`
 
-- [ ] **Step 5：提交。**
+- [x] **Step 5：提交。**
 
 ```bash
 git add backend/memory/phase2_models.py backend/memory/schema.py tests/test_memory_phase2_store.py
@@ -72,7 +72,7 @@ git commit -m "feat: define phase two memory records"
 - 修改：`backend/memory/store.py`
 - 测试：`tests/test_memory_phase2_store.py`
 
-- [ ] **Step 1：先写失败测试。**
+- [x] **Step 1：先写失败测试。**
 
 ```python
 def test_record_observation_enqueues_scoped_job(tmp_path):
@@ -88,15 +88,15 @@ def test_record_observation_enqueues_scoped_job(tmp_path):
     assert store.get_observation("world-a", "SV002", observation.observation_id) is None
 ```
 
-- [ ] **Step 2：运行并确认 RED。**
+- [x] **Step 2：运行并确认 RED。**
 
 运行：`python -m pytest tests/test_memory_phase2_store.py::test_record_observation_enqueues_scoped_job -q --basetemp .pytest-tmp-task-2 -p no:cacheprovider`
 
-- [ ] **Step 3：最小实现。**
+- [x] **Step 3：最小实现。**
 
 实现 `record_observation`，在一个连接事务内插入 World Event、NPC Observation、pending job。实现 `claim_next_job(now)`、`complete_job(job_id)`、`retry_job(job_id, error, available_at, max_attempts=3)`、`get_job`、`get_observation`。第三次失败必须标记 `failed`，且永不删除证据。
 
-- [ ] **Step 4：增加重试测试并运行 GREEN。**
+- [x] **Step 4：增加重试测试并运行 GREEN。**
 
 ```python
 def test_retry_job_becomes_failed_after_third_attempt(tmp_path):
@@ -109,7 +109,7 @@ def test_retry_job_becomes_failed_after_third_attempt(tmp_path):
 
 运行：`python -m pytest tests/test_memory_phase2_store.py -q --basetemp .pytest-tmp-task-2 -p no:cacheprovider`
 
-- [ ] **Step 5：提交。**
+- [x] **Step 5：提交。**
 
 ```bash
 git add backend/memory/store.py tests/test_memory_phase2_store.py
@@ -123,7 +123,7 @@ git commit -m "feat: persist phase two memory outbox"
 - 修改：`backend/memory/store.py`
 - 测试：`tests/test_memory_processor.py`
 
-- [ ] **Step 1：先写失败测试。**
+- [x] **Step 1：先写失败测试。**
 
 ```python
 def test_curator_skips_greeting_and_limits_candidates():
@@ -134,19 +134,19 @@ def test_curator_skips_greeting_and_limits_candidates():
     assert candidates[0].memory_type in {"episodic", "promise"}
 ```
 
-- [ ] **Step 2：运行并确认 RED。**
+- [x] **Step 2：运行并确认 RED。**
 
 运行：`python -m pytest tests/test_memory_processor.py -q --basetemp .pytest-tmp-task-3 -p no:cacheprovider`
 
-- [ ] **Step 3：最小实现。**
+- [x] **Step 3：最小实现。**
 
 `RuleBasedMemoryCurator` 跳过短文本、纯问候和拒答；其余生成一个 `episodic` candidate；命中 `will`、`promise` 或“答应”时增加 `promise`，总数切为三条。实现 `upsert_atom(candidate)`：按 active `(world_id,npc_id,dedupe_key)` store、skip 或 update；update 必须递增版本，不能跨 NPC 合并。
 
-- [ ] **Step 4：运行 GREEN。**
+- [x] **Step 4：运行 GREEN。**
 
 运行：`python -m pytest tests/test_memory_processor.py tests/test_memory_phase2_store.py -q --basetemp .pytest-tmp-task-3 -p no:cacheprovider`
 
-- [ ] **Step 5：提交。**
+- [x] **Step 5：提交。**
 
 ```bash
 git add backend/memory/curator.py backend/memory/store.py tests/test_memory_processor.py tests/test_memory_phase2_store.py
@@ -160,7 +160,7 @@ git commit -m "feat: curate and merge npc memory atoms"
 - 修改：`backend/memory/store.py`、`backend/memory/vector_store.py`
 - 测试：`tests/test_memory_processor.py`、`tests/test_vector_store.py`
 
-- [ ] **Step 1：先写失败测试。**
+- [x] **Step 1：先写失败测试。**
 
 ```python
 def test_processor_indexes_atom_and_updates_npc_scene(tmp_path):
@@ -174,19 +174,19 @@ def test_processor_indexes_atom_and_updates_npc_scene(tmp_path):
     assert vector_store.search_memories("world-a", "SV002", "drone", {"private_memory"}) == []
 ```
 
-- [ ] **Step 2：运行并确认 RED。**
+- [x] **Step 2：运行并确认 RED。**
 
 运行：`python -m pytest tests/test_memory_processor.py::test_processor_indexes_atom_and_updates_npc_scene -q --basetemp .pytest-tmp-task-4 -p no:cacheprovider`
 
-- [ ] **Step 3：最小实现。**
+- [x] **Step 3：最小实现。**
 
 为向量写入增加 `record_kind`、`memory_type`、`importance`、`source_event_id` payload，并新增稳定 ID 的 `upsert_phase2_record`。实现 worker drain：领取 job、提取、upsert Atom、索引 active Atom、更新 Scene、完成或重试 job。Scene 仅聚合同 NPC Atom；地点变化、30 分钟空闲或 10 个 Atom 时关闭；关闭 Scene 才索引，且 payload 为 `perspective_scene`。
 
-- [ ] **Step 4：运行 GREEN。**
+- [x] **Step 4：运行 GREEN。**
 
 运行：`python -m pytest tests/test_memory_processor.py tests/test_vector_store.py -q --basetemp .pytest-tmp-task-4 -p no:cacheprovider`
 
-- [ ] **Step 5：提交。**
+- [x] **Step 5：提交。**
 
 ```bash
 git add backend/memory/processor.py backend/memory/store.py backend/memory/vector_store.py tests/test_memory_processor.py tests/test_vector_store.py
@@ -199,7 +199,7 @@ git commit -m "feat: process npc memory atoms into scenes"
 - 修改：`backend/config.py`、`backend/core/pipeline.py`、`backend/core/service.py`、`backend/main.py`
 - 测试：`tests/test_config.py`、`tests/test_pipeline.py`、`tests/test_api.py`
 
-- [ ] **Step 1：先写失败测试。**
+- [x] **Step 1：先写失败测试。**
 
 ```python
 def test_pipeline_phase_two_enqueues_event_instead_of_legacy_memory():
@@ -211,19 +211,19 @@ def test_pipeline_phase_two_enqueues_event_instead_of_legacy_memory():
     assert response.audit["memory_phase2"]["enqueued"] is True
 ```
 
-- [ ] **Step 2：运行并确认 RED。**
+- [x] **Step 2：运行并确认 RED。**
 
 运行：`python -m pytest tests/test_pipeline.py::test_pipeline_phase_two_enqueues_event_instead_of_legacy_memory -q --basetemp .pytest-tmp-task-5 -p no:cacheprovider`
 
-- [ ] **Step 3：最小实现。**
+- [x] **Step 3：最小实现。**
 
 增加 `MEMORY_PHASE2_ENABLED=false` 和 `MEMORY_WORKER_MAX_JOBS=4` 设置。flag 开启时 pipeline 调用 `record_observation`，审计写入 event/observation/job ID，且跳过 `add_long_memory` 与 legacy 向量写入；错误写入 `memory_event_error`。Service 创建 processor；FastAPI `POST /chat` 在响应后以 `BackgroundTasks` 调用有上限的 `drain_memory_jobs`。worker 异常不得改变 ChatResponse。
 
-- [ ] **Step 4：运行 GREEN。**
+- [x] **Step 4：运行 GREEN。**
 
 运行：`python -m pytest tests/test_config.py tests/test_pipeline.py tests/test_api.py -q --basetemp .pytest-tmp-task-5 -p no:cacheprovider`
 
-- [ ] **Step 5：提交。**
+- [x] **Step 5：提交。**
 
 ```bash
 git add backend/config.py backend/core/pipeline.py backend/core/service.py backend/main.py tests/test_config.py tests/test_pipeline.py tests/test_api.py
@@ -236,7 +236,7 @@ git commit -m "feat: enqueue phase two memory events after chat"
 - 修改：`backend/runtime/retriever.py`、`backend/agents.py`、`backend/core/service.py`
 - 测试：`tests/test_retriever.py`、`tests/test_agents.py`、`tests/test_api.py`
 
-- [ ] **Step 1：先写失败测试。**
+- [x] **Step 1：先写失败测试。**
 
 ```python
 def test_retriever_keeps_phase_two_record_metadata():
@@ -250,15 +250,15 @@ def test_retriever_keeps_phase_two_record_metadata():
     assert result["audit"]["knowledge_boundary"]["retrieved_memory_ids"] == ["atom-1"]
 ```
 
-- [ ] **Step 2：运行并确认 RED。**
+- [x] **Step 2：运行并确认 RED。**
 
 运行：`python -m pytest tests/test_retriever.py::test_retriever_keeps_phase_two_record_metadata -q --basetemp .pytest-tmp-task-6 -p no:cacheprovider`
 
-- [ ] **Step 3：最小实现。**
+- [x] **Step 3：最小实现。**
 
 检索器保留所有 Qdrant payload 元数据，并在 audit 增加 record kind 计数。提示词明确 `perspective_scene` 是 NPC 的压缩主观摘要，Atom 仍受 `heard`/`inferred` 表达约束。Service 的 memories 方法优先返回 active Atom，随后返回标记为 `legacy` 的旧记录；路由和 JSON 契约不变。
 
-- [ ] **Step 4：全量验证并提交。**
+- [x] **Step 4：全量验证并提交。**
 
 运行：`python -m pytest tests -q --basetemp .pytest-tmp-final -p no:cacheprovider`
 
