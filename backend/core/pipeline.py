@@ -21,6 +21,7 @@ class DialoguePipeline:
         agent_runtime: Any,
         dialogue_logger: Any | None = None,
         audit_logger: Any | None = None,
+        memory_phase2_enabled: bool = False,
     ):
         self.registry = registry
         self.memory_store = memory_store
@@ -29,6 +30,7 @@ class DialoguePipeline:
         self.agent_runtime = agent_runtime
         self.dialogue_logger = dialogue_logger
         self.audit_logger = audit_logger
+        self.memory_phase2_enabled = memory_phase2_enabled
 
     def chat(self, npc_id: str, player_id: str, message: str) -> ChatResponse:
         world_id = player_id
@@ -103,19 +105,48 @@ class DialoguePipeline:
             player_id, npc_id, "npc", reply, emotion, route["slot"]
         )
         memory_text = f"Player said: {message} NPC replied: {reply}"
-        memory_id = self.memory_store.add_long_memory(
-            player_id, npc_id, memory_text, emotion
-        )
-        self.vector_store.upsert_memory(
-            memory_id,
-            player_id,
-            npc_id,
-            memory_text,
-            world_id=world_id,
-            visibility_scope="private_memory",
-            epistemic_status="experienced",
-            confidence=0.6,
-        )
+        memory_phase2_audit = None
+        memory_event_error = None
+        if self.memory_phase2_enabled:
+            try:
+                event, observation, job = self.memory_store.record_observation(
+                    world_id=world_id,
+                    npc_id=npc_id,
+                    event_type="dialogue_turn",
+                    content={
+                        "player_message": message,
+                        "npc_reply": reply,
+                        "slot": route["slot"],
+                        "emotion": emotion,
+                    },
+                    location_id=None,
+                    participants=[player_id, npc_id],
+                    acquisition_mode="experienced",
+                    perceived_content=memory_text,
+                    confidence=0.6,
+                )
+                memory_phase2_audit = {
+                    "event_id": event.event_id,
+                    "observation_id": observation.observation_id,
+                    "job_id": job.job_id,
+                    "enqueued": True,
+                }
+            except Exception as exc:
+                memory_event_error = str(exc)
+        else:
+            memory_id = self.memory_store.add_long_memory(
+                player_id, npc_id, memory_text, emotion
+            )
+            self.vector_store.upsert_memory(
+                memory_id,
+                player_id,
+                npc_id,
+                memory_text,
+                world_id=world_id,
+                visibility_scope="private_memory",
+                epistemic_status="experienced",
+                confidence=0.6,
+            )
         relationship_state = self.relationship_manager.update(
             player_id, npc_id, message, emotion, denied
         )
@@ -163,6 +194,10 @@ class DialoguePipeline:
         )
         if scene_blackboard_error is not None:
             response.audit["scene_blackboard_error"] = scene_blackboard_error
+        if memory_phase2_audit is not None:
+            response.audit["memory_phase2"] = memory_phase2_audit
+        if memory_event_error is not None:
+            response.audit["memory_event_error"] = memory_event_error
         if self.dialogue_logger:
             self.dialogue_logger.log(player_id, npc_id, message, reply, emotion)
         if self.audit_logger:

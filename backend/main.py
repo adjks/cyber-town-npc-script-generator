@@ -5,7 +5,7 @@ import sys
 import threading
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_ROOT.parent
@@ -79,9 +79,12 @@ def create_app(service=None) -> FastAPI:
         return current_service().get_relationship(player_id, npc_id)
 
     @app.post("/chat")
-    def chat(request: ChatRequest):
+    def chat(request: ChatRequest, background_tasks: BackgroundTasks):
         try:
-            return current_service().chat(request)
+            service = current_service()
+            response = service.chat(request)
+            background_tasks.add_task(_drain_memory_jobs_after_response, service)
+            return response
         except PiRuntimeError as exc:
             raise HTTPException(
                 status_code=503,
@@ -92,6 +95,13 @@ def create_app(service=None) -> FastAPI:
             ) from exc
 
     return app
+
+
+def _drain_memory_jobs_after_response(service) -> None:
+    try:
+        service.drain_memory_jobs()
+    except Exception:
+        pass
 
 
 app = create_app()

@@ -14,6 +14,9 @@ from backend.provider.pi_rpc import PiRuntimeError
 
 
 class FakeService:
+    def __init__(self):
+        self.drained = []
+
     def health(self):
         return {"status": "ok"}
 
@@ -54,6 +57,9 @@ class FakeService:
             "audit": {},
         }
 
+    def drain_memory_jobs(self, max_jobs=None):
+        self.drained.append(max_jobs)
+
 
 class FakeLLMErrorService(FakeService):
     def chat(self, request):
@@ -63,6 +69,12 @@ class FakeLLMErrorService(FakeService):
 class FakePiErrorService(FakeService):
     def chat(self, request):
         raise PiRuntimeError("local pi failed with secret sk-test-123")
+
+
+class FakeDrainErrorService(FakeService):
+    def drain_memory_jobs(self, max_jobs=None):
+        self.drained.append(max_jobs)
+        raise RuntimeError("worker down")
 
 
 class FakeClosableService(FakeService):
@@ -129,7 +141,8 @@ def test_health_route():
 
 
 def test_chat_route():
-    client = TestClient(create_app(FakeService()))
+    service = FakeService()
+    client = TestClient(create_app(service))
 
     response = client.post(
         "/chat", json={"npc_id": "SV001", "player_id": "P1", "message": "hello"}
@@ -137,6 +150,20 @@ def test_chat_route():
 
     assert response.status_code == 200
     assert response.json()["reply"] == "hello"
+    assert service.drained == [None]
+
+
+def test_chat_background_worker_errors_do_not_change_response():
+    service = FakeDrainErrorService()
+    client = TestClient(create_app(service))
+
+    response = client.post(
+        "/chat", json={"npc_id": "SV001", "player_id": "P1", "message": "hello"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["reply"] == "hello"
+    assert service.drained == [None]
 
 
 def test_chat_runtime_error_still_raises_for_non_pi_failures():

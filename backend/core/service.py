@@ -10,6 +10,8 @@ try:
     from backend.core.registry import NPCRegistry
     from backend.logging_utils.audit_logger import AuditLogger
     from backend.logging_utils.dialogue_logger import DialogueLogger
+    from backend.memory.curator import RuleBasedMemoryCurator
+    from backend.memory.processor import MemoryProcessor
     from backend.memory.store import MemoryStore
     from backend.memory.vector_store import HashEmbeddingProvider, VectorMemoryStore
     from backend.models import ChatRequest
@@ -24,6 +26,8 @@ except ImportError:
     from core.registry import NPCRegistry
     from logging_utils.audit_logger import AuditLogger
     from logging_utils.dialogue_logger import DialogueLogger
+    from memory.curator import RuleBasedMemoryCurator
+    from memory.processor import MemoryProcessor
     from memory.store import MemoryStore
     from memory.vector_store import HashEmbeddingProvider, VectorMemoryStore
     from models import ChatRequest
@@ -50,6 +54,9 @@ class NPCService:
             HashEmbeddingProvider(),
         )
         self.relationship_manager = RelationshipManager(self.memory_store)
+        self.memory_processor = MemoryProcessor(
+            self.memory_store, self.vector_store, RuleBasedMemoryCurator()
+        )
         self._agent_runtime = agent_runtime
         self._pi_client = None
         self._runtime_lock = threading.RLock()
@@ -92,8 +99,15 @@ class NPCService:
             agent_runtime=self.agent_runtime,
             dialogue_logger=self.dialogue_logger,
             audit_logger=self.audit_logger,
+            memory_phase2_enabled=self.settings.memory_phase2_enabled,
         )
         return pipeline.chat(request.npc_id, request.player_id, request.message)
+
+    def drain_memory_jobs(self, max_jobs: int | None = None) -> int:
+        job_limit = max_jobs
+        if job_limit is None:
+            job_limit = self.settings.memory_worker_max_jobs
+        return self.memory_processor.drain_pending_jobs(max_jobs=job_limit)
 
     def get_statuses(self):
         return self.state_manager.get_statuses()

@@ -24,6 +24,8 @@ CONFIG_ENV_VARS = (
     "PI_BASE_URL",
     "PI_API_KEY",
     "PI_AGENT_DIR",
+    "MEMORY_PHASE2_ENABLED",
+    "MEMORY_WORKER_MAX_JOBS",
 )
 
 
@@ -43,6 +45,8 @@ def test_settings_plan_defaults(tmp_path: Path):
     assert settings.qdrant_collection == "cyber_town_memories"
     assert settings.short_memory_limit == 10
     assert settings.status_refresh_seconds == 30
+    assert settings.memory_phase2_enabled is False
+    assert settings.memory_worker_max_jobs == 4
 
 
 def test_settings_defaults_to_local_pi_agent(tmp_path: Path):

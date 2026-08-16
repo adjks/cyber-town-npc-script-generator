@@ -77,6 +77,8 @@ class Settings:
     pi_base_url: Optional[str] = None
     pi_api_key: Optional[str] = None
     pi_agent_dir: Optional[Path] = None
+    memory_phase2_enabled: Optional[bool] = None
+    memory_worker_max_jobs: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.backend_dir = Path(self.backend_dir)
@@ -127,6 +129,14 @@ class Settings:
             )
         else:
             self.pi_command = _resolve_pi_command(self.pi_agent_dir, self.pi_command)
+        if self.memory_phase2_enabled is None:
+            self.memory_phase2_enabled = _env_bool_or_default(
+                "MEMORY_PHASE2_ENABLED", False
+            )
+        if self.memory_worker_max_jobs is None:
+            self.memory_worker_max_jobs = int(
+                _env_or_default("MEMORY_WORKER_MAX_JOBS", "4")
+            )
 
     @property
     def data_path(self) -> Path:
