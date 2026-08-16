@@ -312,6 +312,41 @@ def test_claim_next_job_does_not_claim_later_same_day_job(tmp_path: Path):
     assert store.get_job(job.job_id).status == "pending"
 
 
+@pytest.mark.parametrize(
+    "claim_time",
+    ["2026-08-16T00:00:00Z", "2026-08-16T00:00:00+00:00"],
+)
+def test_claim_next_job_claims_legacy_z_available_at_at_exact_time(
+    tmp_path: Path,
+    claim_time: str,
+):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    _, _, job = _record_sample_observation(store)
+
+    with store._connect() as connection:
+        connection.execute(
+            """
+            UPDATE memory_processing_jobs
+            SET available_at = ?, created_at = ?, updated_at = ?
+            WHERE job_id = ?
+            """,
+            (
+                "2026-08-16T00:00:00Z",
+                "2026-08-15T23:59:59Z",
+                "2026-08-15T23:59:59Z",
+                job.job_id,
+            ),
+        )
+
+    claimed = store.claim_next_job(claim_time)
+
+    assert claimed is not None
+    assert claimed.job_id == job.job_id
+    assert claimed.available_at == "2026-08-16T00:00:00+00:00"
+    assert claimed.created_at == "2026-08-15T23:59:59+00:00"
+    assert store.get_job(job.job_id).status == "processing"
+
+
 def test_complete_job_marks_processing_job_completed(tmp_path: Path):
     store = MemoryStore(tmp_path / "town.db", short_limit=10)
     _, _, job = _record_sample_observation(store)

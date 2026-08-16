@@ -327,6 +327,7 @@ class MemoryStore:
         updated_at = self._utc_now()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            self._normalize_legacy_job_timestamps(connection)
             row = connection.execute(
                 """
                 SELECT job_id
@@ -414,6 +415,35 @@ class MemoryStore:
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC).replace(microsecond=0).isoformat()
+
+    @staticmethod
+    def _normalize_legacy_job_timestamps(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """
+            UPDATE memory_processing_jobs
+            SET available_at = CASE
+                    WHEN available_at LIKE '%Z'
+                    THEN substr(available_at, 1, length(available_at) - 1)
+                        || '+00:00'
+                    ELSE available_at
+                END,
+                created_at = CASE
+                    WHEN created_at LIKE '%Z'
+                    THEN substr(created_at, 1, length(created_at) - 1)
+                        || '+00:00'
+                    ELSE created_at
+                END,
+                updated_at = CASE
+                    WHEN updated_at LIKE '%Z'
+                    THEN substr(updated_at, 1, length(updated_at) - 1)
+                        || '+00:00'
+                    ELSE updated_at
+                END
+            WHERE available_at LIKE '%Z'
+               OR created_at LIKE '%Z'
+               OR updated_at LIKE '%Z'
+            """
+        )
 
     @staticmethod
     def _dump_json(value: object) -> str:
