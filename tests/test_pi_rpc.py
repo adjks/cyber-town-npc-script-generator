@@ -341,6 +341,36 @@ def test_close_is_idempotent(tmp_path: Path):
     assert process.waited is True
 
 
+def test_shutdown_is_permanent_and_does_not_start_process(tmp_path: Path):
+    factory = FakeFactory(FakeProcess([rpc_result(1, {"ok": True})]))
+    client = PiRpcClient(make_settings(tmp_path), process_factory=factory)
+
+    client.shutdown()
+    client.shutdown()
+
+    with pytest.raises(PiRuntimeError, match="shut down"):
+        client.generate("hello")
+
+    assert factory.calls == []
+
+
+def test_shutdown_after_generate_prevents_process_restart(tmp_path: Path):
+    first = FakeProcess([rpc_result(1, {"ok": True}), rpc_result(2, {"final": "hi"})])
+    second = FakeProcess([rpc_result(3, {"ok": True}), rpc_result(4, {"final": "again"})])
+    factory = FakeFactory([first, second])
+    client = PiRpcClient(make_settings(tmp_path), process_factory=factory)
+
+    assert client.generate("hello") == "hi"
+    client.shutdown()
+
+    with pytest.raises(PiRuntimeError, match="shut down"):
+        client.generate("again")
+
+    assert len(factory.calls) == 1
+    assert first.terminated is True
+    assert first.waited is True
+
+
 def test_eof_closes_process_and_next_generate_restarts(tmp_path: Path):
     first = FakeProcess([rpc_result(1, {"ok": True})])
     second = FakeProcess([rpc_result(3, {"ok": True}), rpc_result(4, {"final": "restarted"})])

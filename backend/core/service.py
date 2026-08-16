@@ -115,4 +115,8 @@ class NPCService:
             if pi_client is not None:
                 self._agent_runtime = None
             if pi_client is not None:
-                pi_client.close()
+                shutdown = getattr(pi_client, "shutdown", None)
+                if shutdown is not None:
+                    shutdown()
+                else:
+                    pi_client.close()

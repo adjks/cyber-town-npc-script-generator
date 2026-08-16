@@ -74,10 +74,13 @@ class PiRpcClient:
         self._process: Any | None = None
         self._stderr_drain: _StderrDrain | None = None
         self._initialized = False
+        self._shutdown = False
         self._lock = threading.RLock()
 
     def generate(self, prompt: str) -> str:
         with self._lock:
+            if self._shutdown:
+                raise PiRuntimeError("Pi RPC client is shut down")
             try:
                 process = self._ensure_process()
                 result = self._request(
@@ -103,6 +106,11 @@ class PiRpcClient:
             self._initialized = False
             self._cleanup_process(process)
 
+    def shutdown(self) -> None:
+        with self._lock:
+            self._shutdown = True
+            self.close()
+
     def _start_process(self) -> Any:
         command = [str(self.settings.pi_command), "--mode", "rpc", "--no-session"]
         process = self._process_factory(
@@ -120,6 +128,8 @@ class PiRpcClient:
         return process
 
     def _ensure_process(self) -> Any:
+        if self._shutdown:
+            raise PiRuntimeError("Pi RPC client is shut down")
         self._validate_local_base_url()
         if self._process is not None and self._process.poll() is None:
             if not self._initialized:

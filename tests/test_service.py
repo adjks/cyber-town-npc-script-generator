@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.config import Settings
+from backend.agents import NPCAgentRuntime
 from backend.core import service as service_module
 from backend.core.service import NPCService
 from backend.provider.pi_rpc import PiRuntimeError
@@ -21,11 +22,16 @@ class FakePiClient:
     def __init__(self, settings):
         self.settings = settings
         self.closed = False
+        self.shutdown_called = False
         FakePiClient.instances.append(self)
         if FakePiClient.init_delay_seconds:
             time.sleep(FakePiClient.init_delay_seconds)
 
     def close(self):
+        self.closed = True
+
+    def shutdown(self):
+        self.shutdown_called = True
         self.closed = True
 
 
@@ -94,6 +100,7 @@ def test_service_close_closes_cached_pi_client(monkeypatch):
     npc_service.close()
 
     assert pi_client.closed is True
+    assert pi_client.shutdown_called is True
 
 
 def test_service_agent_runtime_is_singleton_under_concurrent_access(monkeypatch):
@@ -145,3 +152,52 @@ def test_service_close_is_idempotent_and_synchronized_with_runtime_creation(monk
     assert len({id(runtime) for runtime in runtimes}) <= 1
     assert len(FakePiClient.instances) <= 1
     assert all(client.closed for client in FakePiClient.instances)
+    assert all(client.shutdown_called for client in FakePiClient.instances)
+
+
+class ShutdownAwarePiClient:
+    instances = []
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.shutdown_called = False
+        self.generate_calls = 0
+        ShutdownAwarePiClient.instances.append(self)
+
+    def generate(self, prompt):
+        if self.shutdown_called:
+            raise PiRuntimeError("Pi RPC client is shut down")
+        self.generate_calls += 1
+        return '{"reply":"ok","emotion":"neutral"}'
+
+    def shutdown(self):
+        self.shutdown_called = True
+
+
+def test_service_close_shuts_down_borrowed_runtime_client(monkeypatch):
+    ShutdownAwarePiClient.instances = []
+    patch_service_dependencies(monkeypatch)
+    monkeypatch.setattr(service_module, "PiRpcClient", ShutdownAwarePiClient)
+    monkeypatch.setattr(service_module, "NPCAgentRuntime", NPCAgentRuntime)
+    npc_service = NPCService(Settings(backend_dir=TEST_BACKEND_DIR))
+    runtime = npc_service.agent_runtime
+    pi_client = ShutdownAwarePiClient.instances[0]
+
+    npc_service.close()
+
+    try:
+        runtime.reply(
+            npc={"name": "Sam"},
+            message="hello",
+            route={},
+            evidence={"lore": [], "short_memory": [], "long_memory": []},
+            emotion_hint={},
+            relationship={},
+        )
+    except PiRuntimeError as exc:
+        assert "shut down" in str(exc)
+    else:
+        raise AssertionError("Expected borrowed runtime to reject after service close")
+
+    assert pi_client.shutdown_called is True
+    assert pi_client.generate_calls == 0
