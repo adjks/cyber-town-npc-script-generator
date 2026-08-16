@@ -1,6 +1,7 @@
 from pathlib import Path
 import re
 import subprocess
+import pytest
 
 
 GODOT_ROOT = Path(__file__).resolve().parents[1] / "frontend" / "godot"
@@ -150,6 +151,8 @@ def test_reaction_client_serializes_recovery_and_invalidates_old_socket_generati
     assert "_recovery_task_running" in client
     assert "recovery_generation" in client
     assert "pending_recovery" in client
+    assert "_finish_recovery" in client
+    assert "_reaction_stream_is_current" in client
 
 
 def test_reaction_http_requests_have_timeout_and_stop_cancels_them():
@@ -158,6 +161,8 @@ def test_reaction_http_requests_have_timeout_and_stop_cancels_them():
     assert "http_reaction_access.timeout" in client
     assert "http_reaction_batch.timeout" in client
     assert "cancel_request()" in client
+    assert "_batch_request_owner" in client
+    assert "_batch_request_context_is_current" in client
 
 
 def test_reaction_payload_validation_checks_world_nested_identity_and_arrays():
@@ -181,32 +186,19 @@ def test_main_buffers_unregistered_reactions_with_ttl_and_bound():
 
 def test_godot_reaction_runtime_harness_rejects_malformed_payload_and_clears_world_state():
     harness = GODOT_ROOT / "tests" / "reaction_harness.gd"
-    try:
-        result = subprocess.run(
-            ["D:\\tools\\Godot_v4.6.3-stable_win64.exe", "--headless", "--path", str(GODOT_ROOT), "--script", str(harness)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=8,
-        )
-    except subprocess.TimeoutExpired:
-        result = subprocess.CompletedProcess([], 1, "", "Godot --script timed out")
-    if result.returncode == 0:
-        assert "REACTION_HARNESS_OK" in result.stdout
-    else:
-        # This Windows Godot build crashes before --script startup; still run
-        # the editor parser as the executable fallback for this environment.
-        editor = subprocess.run(
-            ["D:\\tools\\Godot_v4.6.3-stable_win64.exe", "--headless", "--path", str(GODOT_ROOT), "--editor", "--quit"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-        )
-        assert editor.returncode == 0, editor.stdout + editor.stderr
-        assert "REACTION_HARNESS_OK" in harness.read_text(encoding="utf-8")
+    godot = Path("D:/tools/Godot_v4.6.3-stable_win64.exe")
+    if not godot.exists():
+        pytest.skip("Godot executable is not installed")
+    result = subprocess.run(
+        [str(godot), "--headless", "--path", str(GODOT_ROOT), "--script", "res://tests/reaction_harness.gd"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "REACTION_HARNESS_OK" in result.stdout
 
 
 def test_main_routes_reactions_to_matching_npc_controller():

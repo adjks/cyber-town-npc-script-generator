@@ -35,6 +35,8 @@ var _recovery_task_running: bool = false
 var pending_recovery: bool = false
 var recovery_generation: int = 0
 var _reaction_batch_request_running: bool = false
+var _batch_request_owner: int = 0
+var _batch_request_sequence: int = 0
 
 const TOKEN_REFRESH_MARGIN_SECONDS: float = 10.0
 const MAX_RECONNECT_DELAY_SECONDS: float = 16.0
@@ -134,6 +136,7 @@ func start_reaction_stream(world_id: String = "") -> void:
 	var next_world := world_id if not world_id.is_empty() else Config.reaction_world_id()
 	_switch_reaction_world(next_world)
 	connection_generation += 1
+	request_generation += 1
 	reaction_world = next_world
 	reaction_connection_requested = true
 	reconnect_at = _now_seconds()
@@ -173,15 +176,33 @@ func stop_reaction_stream() -> void:
 func get_reaction_batch(batch_id: String) -> Dictionary:
 	if reaction_token.is_empty() or reaction_world.is_empty():
 		return {"ok": false, "error": "Reaction stream is not authenticated"}
+	var expected_connection := connection_generation
+	var expected_request := request_generation
+	var expected_world := reaction_world
+	var expected_token := reaction_token
 	while _reaction_batch_request_running:
 		await get_tree().process_frame
+		if not _batch_request_context_is_current(expected_connection, expected_request, expected_world, expected_token):
+			return {"ok": false, "error": "Reaction batch request invalidated"}
+	_batch_request_sequence += 1
+	var owner := _batch_request_sequence
+	_batch_request_owner = owner
 	_reaction_batch_request_running = true
 	var response := await _one_shot_request(
 		http_reaction_batch,
-		Config.reaction_batch_url(batch_id, reaction_world, reaction_token)
+		Config.reaction_batch_url(batch_id, expected_world, expected_token)
 	)
-	_reaction_batch_request_running = false
+	if _batch_request_owner == owner:
+		_reaction_batch_request_running = false
+		_batch_request_owner = 0
+	if not _batch_request_context_is_current(expected_connection, expected_request, expected_world, expected_token):
+		return {"ok": false, "error": "Reaction batch request invalidated"}
 	return response
+
+
+func _batch_request_context_is_current(expected_connection: int, expected_request: int, expected_world: String, expected_token: String) -> bool:
+	return connection_generation == expected_connection and request_generation == expected_request \
+		and reaction_world == expected_world and reaction_token == expected_token and reaction_connection_requested
 
 
 func _cancel_reaction_requests() -> void:
@@ -339,16 +360,18 @@ func _start_recovery() -> void:
 		return
 	_recovery_task_running = true
 	pending_recovery = false
+	var task_connection_generation := connection_generation
 	recovery_generation += 1
-	_recover_active_batches(recovery_generation, reaction_world)
+	var task_recovery_generation := recovery_generation
+	_recover_active_batches(task_connection_generation, task_recovery_generation, reaction_world)
 
 
-func _recover_active_batches(task_generation: int, task_world: String) -> void:
-	var recovery_generation := task_generation
+func _recover_active_batches(task_connection_generation: int, task_recovery_generation: int, task_world: String) -> void:
 	var recovery_world := task_world
 	for batch_id in active_batches.keys():
 		var response: Dictionary = await get_reaction_batch(str(batch_id))
-		if not _reaction_stream_is_current(recovery_generation, recovery_world):
+		if not _reaction_stream_is_current(task_connection_generation, task_recovery_generation, recovery_world):
+			_finish_recovery(task_connection_generation, task_recovery_generation)
 			return
 		if not response.get("ok", false):
 			var response_status := int(response.get("status_code", 0))
@@ -378,21 +401,27 @@ func _recover_active_batches(task_generation: int, task_world: String) -> void:
 				continue
 			if _reaction_is_expired(recovered):
 				continue
-			if not _reaction_stream_is_current(recovery_generation, recovery_world):
+			if not _reaction_stream_is_current(task_connection_generation, task_recovery_generation, recovery_world):
+				_finish_recovery(task_connection_generation, task_recovery_generation)
 				return
 			_emit_reaction_once(recovered, str(recovered.get("origin", "pi")) == "fallback")
 		var batch_status := str(batch.get("status", ""))
 		if batch_status == "completed" or batch_status == "failed" or _batch_is_expired(batch):
 			active_batches.erase(batch_id)
-	if recovery_generation == self.recovery_generation:
+	_finish_recovery(task_connection_generation, task_recovery_generation)
+
+
+func _finish_recovery(task_connection_generation: int, task_recovery_generation: int) -> void:
+	if connection_generation == task_connection_generation and recovery_generation == task_recovery_generation:
 		_recovery_task_running = false
-		if pending_recovery and _reaction_stream_is_current(recovery_generation, recovery_world):
+		if pending_recovery and _reaction_stream_is_current(task_connection_generation, task_recovery_generation, reaction_world):
 			pending_recovery = false
 			_start_recovery()
 
 
-func _reaction_stream_is_current(recovery_generation: int, recovery_world: String) -> bool:
-	return reaction_connection_requested and connection_generation == recovery_generation and reaction_world == recovery_world
+func _reaction_stream_is_current(task_connection_generation: int, task_recovery_generation: int, recovery_world: String) -> bool:
+	return reaction_connection_requested and connection_generation == task_connection_generation \
+		and recovery_generation == task_recovery_generation and reaction_world == recovery_world
 
 
 func _emit_reaction_once(reaction: Dictionary, fallback: bool) -> void:
