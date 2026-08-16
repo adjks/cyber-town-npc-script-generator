@@ -5,7 +5,7 @@ import logging
 import sys
 import threading
 import hmac
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Header
@@ -62,6 +62,10 @@ def create_app(service=None) -> FastAPI:
                 app.state.service = NPCService(app.state.settings)
             return app.state.service
 
+    def reaction_auth_context():
+        service = current_service()
+        return service, getattr(service, "settings", app.state.settings)
+
     @app.get("/health")
     def health():
         if app.state.service is None:
@@ -107,10 +111,10 @@ def create_app(service=None) -> FastAPI:
 
     @app.websocket("/ws/reactions/{world_id}")
     async def reaction_socket(websocket: WebSocket, world_id: str, token: str | None = None):
-        if not ReactionBroker.verify_world_token(app.state.settings.reaction_stream_secret, world_id, token):
+        service, settings = reaction_auth_context()
+        if not ReactionBroker.verify_world_token(settings.reaction_stream_secret, world_id, token):
             await websocket.close(code=1008)
             return
-        service = current_service()
         broker = service.broker
         await broker.connect(world_id, websocket)
         try:
@@ -123,9 +127,9 @@ def create_app(service=None) -> FastAPI:
 
     @app.get("/reaction-batches/{batch_id}")
     def get_reaction_batch(batch_id: str, world_id: str, token: str | None = None):
-        if not ReactionBroker.verify_world_token(app.state.settings.reaction_stream_secret, world_id, token):
+        service, settings = reaction_auth_context()
+        if not ReactionBroker.verify_world_token(settings.reaction_stream_secret, world_id, token):
             raise HTTPException(status_code=403, detail="Invalid reaction token")
-        service = current_service()
         get_batch = getattr(service, "get_existing_reaction_batch", None)
         batch = get_batch(batch_id) if get_batch else getattr(service, "reaction_batches", {}).get(batch_id)
         if batch is None or batch.world_id != world_id:
@@ -140,9 +144,9 @@ def create_app(service=None) -> FastAPI:
 
     @app.post("/world-events/{event_id}/reactions", status_code=202)
     def trigger_reactions(event_id: str, world_id: str, background_tasks: BackgroundTasks, token: str | None = None):
-        if not ReactionBroker.verify_world_token(app.state.settings.reaction_stream_secret, world_id, token):
+        service, settings = reaction_auth_context()
+        if not ReactionBroker.verify_world_token(settings.reaction_stream_secret, world_id, token):
             raise HTTPException(status_code=403, detail="Invalid reaction token")
-        service = current_service()
         try:
             batch = service.trigger_reactions(event_id, world_id)
         except LookupError:
@@ -159,16 +163,18 @@ def create_app(service=None) -> FastAPI:
             raise HTTPException(status_code=503, detail="Reaction access is not configured")
         if not x_reaction_client_key or not hmac.compare_digest(x_reaction_client_key, configured_key):
             raise HTTPException(status_code=403, detail="Invalid reaction client key")
-        ttl = int(getattr(service_settings, "reaction_stream_token_ttl_seconds", 60))
         try:
             token = service.world_token(world_id)
         except (ValueError, AttributeError):
             raise HTTPException(status_code=503, detail="Reaction access is unavailable")
         try:
-            token_expiry = int(str(token).split(".", 1)[0])
+            token_expiry_text, signature = str(token).split(".", 1)
+            if not signature:
+                raise ValueError("malformed token")
+            token_expiry = int(token_expiry_text)
             expires_at = datetime.fromtimestamp(token_expiry, timezone.utc)
         except (ValueError, TypeError, OverflowError):
-            expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+            raise HTTPException(status_code=503, detail="Reaction access is unavailable")
         return {"world_token": token, "expires_at": expires_at.isoformat()}
 
     return app

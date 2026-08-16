@@ -68,9 +68,10 @@ def test_settings_expose_task6_defaults():
 
 
 def test_reaction_access_requires_local_client_key():
+    from backend.reactions.broker import ReactionBroker
     class Service:
         settings = Settings(backend_dir=__import__("pathlib").Path.cwd() / "backend", reaction_client_api_key="desktop-key", reaction_stream_secret="stream")
-        def world_token(self, world_id): return "world-token"
+        def world_token(self, world_id): return ReactionBroker.world_token("stream", world_id)
         def close(self): pass
     app = create_app(Service())
     with TestClient(app) as client:
@@ -78,7 +79,7 @@ def test_reaction_access_requires_local_client_key():
         assert client.post("/reaction-access/world-1", headers={"X-Reaction-Client-Key": "wrong"}).status_code == 403
         response = client.post("/reaction-access/world-1", headers={"X-Reaction-Client-Key": "desktop-key"})
         assert response.status_code == 200
-        assert response.json()["world_token"] == "world-token"
+        assert ReactionBroker.verify_world_token("stream", "world-1", response.json()["world_token"])
         assert "expires_at" in response.json()
 
 
@@ -115,3 +116,41 @@ def test_service_close_drains_orchestrator_before_pool_close():
     service._reaction_pool = Part("pool"); service._broker = None
     service.close()
     assert order == ["orchestrator", ("drain", pytest.approx(0.35)), "pool"]
+
+
+def test_reaction_routes_use_injected_service_auth_settings():
+    from backend.reactions.broker import ReactionBroker
+    from backend.reactions.models import ReactionBatch
+    settings = Settings(backend_dir=__import__("pathlib").Path.cwd() / "backend",
+                        reaction_stream_secret="service-secret", reaction_stream_token_ttl_seconds=60,
+                        reaction_client_api_key="desktop")
+    batch = ReactionBatch(reaction_batch_id="rb-auth", world_id="world-1", source_event_id="evt",
+                          expires_at=datetime.now(timezone.utc) + timedelta(seconds=30))
+    service = SimpleNamespace(settings=settings, reaction_batches={"rb-auth": batch},
+                              reaction_store=None, broker=__import__("backend.reactions.broker", fromlist=["ReactionBroker"]).ReactionBroker(),
+                              world_token=lambda world_id: ReactionBroker.world_token(settings.reaction_stream_secret, world_id),
+                              trigger_reactions=lambda event_id, world_id: batch,
+                              run_reaction_batch=lambda event_id, world_id: None, close=lambda: None)
+    app = create_app(service)
+    app.state.settings.reaction_stream_secret = "app-secret"
+    service_token = ReactionBroker.world_token("service-secret", "world-1")
+    app_token = ReactionBroker.world_token("app-secret", "world-1")
+    with TestClient(app) as client:
+        assert client.get("/reaction-batches/rb-auth", params={"world_id": "world-1", "token": service_token}).status_code == 200
+        assert client.get("/reaction-batches/rb-auth", params={"world_id": "world-1", "token": app_token}).status_code == 403
+        assert client.post("/world-events/evt/reactions", params={"world_id": "world-1", "token": service_token}).status_code == 202
+        assert client.post("/world-events/evt/reactions", params={"world_id": "world-1", "token": app_token}).status_code == 403
+        with client.websocket_connect(f"/ws/reactions/world-1?token={service_token}"):
+            pass
+        with pytest.raises(Exception):
+            with client.websocket_connect(f"/ws/reactions/world-1?token={app_token}"):
+                pass
+
+
+def test_reaction_access_rejects_malformed_issued_token():
+    settings = Settings(backend_dir=__import__("pathlib").Path.cwd() / "backend",
+                        reaction_client_api_key="desktop", reaction_stream_secret="service-secret")
+    service = SimpleNamespace(settings=settings, world_token=lambda world_id: "malformed", close=lambda: None)
+    app = create_app(service)
+    with TestClient(app) as client:
+        assert client.post("/reaction-access/world-1", headers={"X-Reaction-Client-Key": "desktop"}).status_code == 503
