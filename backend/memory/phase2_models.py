@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from typing import Literal
+import re
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 AcquisitionMode = Literal["observed", "experienced", "heard", "inferred", "system_given"]
@@ -125,4 +126,27 @@ class AtomCandidate(BaseModel):
     emotional_valence: float = Field(ge=-1.0, le=1.0)
     emotion: dict[str, object] = Field(default_factory=dict)
     visibility_scope: VisibilityScope = "private_memory"
-    dedupe_key: str | None = None
+    dedupe_key: str = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ensure_dedupe_key(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        dedupe_key = data.get("dedupe_key")
+        if isinstance(dedupe_key, str) and dedupe_key.strip():
+            data["dedupe_key"] = dedupe_key.strip()
+            return data
+        memory_type = str(data.get("memory_type", "memory"))
+        content = str(data.get("content", ""))
+        data["dedupe_key"] = stable_dedupe_key(memory_type, content)
+        return data
+
+
+def stable_dedupe_key(memory_type: str, content: str) -> str:
+    normalized = " ".join(content.strip().lower().split())
+    parts = re.findall(r"\w+", normalized, flags=re.UNICODE)
+    slug = "-".join(parts[:12])
+    if not slug:
+        slug = "content"
+    return f"{memory_type}:{slug}"

@@ -415,19 +415,18 @@ class MemoryStore:
     ) -> MemoryAtom:
         now = self._utc_now()
         with self._connect() as connection:
-            existing = None
-            if candidate.dedupe_key is not None:
-                existing = connection.execute(
-                    """
-                    SELECT *
-                    FROM memory_atoms
-                    WHERE world_id = ?
-                      AND npc_id = ?
-                      AND dedupe_key = ?
-                      AND lifecycle_status = 'active'
-                    """,
-                    (world_id, npc_id, candidate.dedupe_key),
-                ).fetchone()
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                """
+                SELECT *
+                FROM memory_atoms
+                WHERE world_id = ?
+                  AND npc_id = ?
+                  AND dedupe_key = ?
+                  AND lifecycle_status = 'active'
+                """,
+                (world_id, npc_id, candidate.dedupe_key),
+            ).fetchone()
 
             if existing is not None:
                 if self._atom_matches_candidate(existing, candidate):
@@ -446,6 +445,9 @@ class MemoryStore:
                         emotional_valence = ?,
                         emotion_json = ?,
                         visibility_scope = ?,
+                        source_event_id = ?,
+                        source_observation_id = ?,
+                        source_actor_id = ?,
                         version = version + 1,
                         updated_at = ?
                     WHERE memory_id = ?
@@ -463,6 +465,9 @@ class MemoryStore:
                         candidate.emotional_valence,
                         self._dump_json(candidate.emotion),
                         candidate.visibility_scope,
+                        source_event_id,
+                        source_observation_id,
+                        candidate.source_actor_id,
                         now,
                         existing["memory_id"],
                     ),

@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -88,6 +89,7 @@ def test_phase2_models_accept_valid_records_and_reject_invalid_values():
     assert scene.unresolved_threads == []
     assert scene.evidence_memory_ids == ["atom-1"]
     assert candidate.visibility_scope == "private_memory"
+    assert candidate.dedupe_key
 
     with pytest.raises(ValidationError):
         NPCObservation(
@@ -449,6 +451,37 @@ def _candidate(
     )
 
 
+def test_atom_candidate_generates_stable_non_empty_unicode_dedupe_key():
+    first = AtomCandidate(
+        memory_type="episodic",
+        content="阿岚说东桥今晚关闭。",
+        epistemic_status="heard",
+        confidence=0.8,
+        importance=0.4,
+        emotional_valence=0.1,
+    )
+    second = AtomCandidate(
+        memory_type="episodic",
+        content="阿岚说东桥今晚关闭。",
+        epistemic_status="heard",
+        confidence=0.8,
+        importance=0.4,
+        emotional_valence=0.1,
+    )
+    other = AtomCandidate(
+        memory_type="episodic",
+        content="阿岚说西桥今晚关闭。",
+        epistemic_status="heard",
+        confidence=0.8,
+        importance=0.4,
+        emotional_valence=0.1,
+    )
+
+    assert first.dedupe_key
+    assert first.dedupe_key == second.dedupe_key
+    assert first.dedupe_key != other.dedupe_key
+
+
 def test_upsert_atom_inserts_candidate_with_source_evidence(tmp_path: Path):
     store = MemoryStore(tmp_path / "town.db", short_limit=10)
     event, observation, _ = _record_sample_observation(store)
@@ -499,11 +532,19 @@ def test_upsert_atom_skips_identical_active_dedupe_key(tmp_path: Path):
     assert count == 1
 
 
-def test_upsert_atom_merges_active_same_world_npc_dedupe_and_preserves_source(
+def test_upsert_atom_merges_active_same_world_npc_dedupe_and_updates_source(
     tmp_path: Path,
 ):
     store = MemoryStore(tmp_path / "town.db", short_limit=10)
     event, observation, _ = _record_sample_observation(store)
+    new_event, new_observation, _ = store.record_observation(
+        world_id="world-a",
+        npc_id="SV001",
+        event_type="dialogue_turn",
+        acquisition_mode="heard",
+        source_actor_id="player-b",
+        perceived_content="Player B repeated the bridge closure.",
+    )
 
     first = store.upsert_atom(
         world_id="world-a",
@@ -519,16 +560,43 @@ def test_upsert_atom_merges_active_same_world_npc_dedupe_and_preserves_source(
             "Mira said the east bridge closed after the power surge.",
             source_actor_id="player-b",
         ),
-        source_event_id=event.event_id,
-        source_observation_id=observation.observation_id,
+        source_event_id=new_event.event_id,
+        source_observation_id=new_observation.observation_id,
     )
 
     assert second.memory_id == first.memory_id
     assert second.version == 2
     assert second.content == "Mira said the east bridge closed after the power surge."
-    assert second.source_event_id == first.source_event_id
-    assert second.source_observation_id == first.source_observation_id
-    assert second.source_actor_id == "player-a"
+    assert second.source_event_id == new_event.event_id
+    assert second.source_observation_id == new_observation.observation_id
+    assert second.source_actor_id == "player-b"
+
+
+def test_upsert_atom_concurrent_same_key_is_idempotent(tmp_path: Path):
+    sqlite_path = tmp_path / "town.db"
+    store = MemoryStore(sqlite_path, short_limit=10)
+    event, observation, _ = _record_sample_observation(store)
+    candidate = _candidate("Mira said the east bridge closed.")
+
+    def upsert_once() -> str:
+        thread_store = MemoryStore(sqlite_path, short_limit=10)
+        atom = thread_store.upsert_atom(
+            world_id="world-a",
+            npc_id="SV001",
+            candidate=candidate,
+            source_event_id=event.event_id,
+            source_observation_id=observation.observation_id,
+        )
+        return atom.memory_id
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        memory_ids = list(executor.map(lambda _: upsert_once(), range(16)))
+
+    assert len(set(memory_ids)) == 1
+    with store._connect() as connection:
+        count = connection.execute("SELECT COUNT(*) FROM memory_atoms").fetchone()[0]
+
+    assert count == 1
 
 
 def test_upsert_atom_does_not_merge_across_npcs_or_superseded_atoms(tmp_path: Path):

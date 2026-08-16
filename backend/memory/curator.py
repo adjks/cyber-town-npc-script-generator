@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import re
 
-from backend.memory.phase2_models import AtomCandidate, NPCObservation
+from backend.memory.phase2_models import (
+    AtomCandidate,
+    NPCObservation,
+    stable_dedupe_key,
+)
 
 
 class RuleBasedMemoryCurator:
@@ -17,13 +21,13 @@ class RuleBasedMemoryCurator:
         re.IGNORECASE,
     )
     _PROMISE_RE = re.compile(
-        r"\b(?:i\s+(?:will|promise(?:\s+to)?)|答应)([^.!?。！？]*)",
+        r"(?:\bi\s+(?:will|promise(?:\s+to)?)|(?:我|还)?答应)([^.!?。！？]*)",
         re.IGNORECASE,
     )
 
-    def __init__(self, *, min_text_length: int = 8, max_promises: int = 3):
+    def __init__(self, *, min_text_length: int = 8, max_candidates: int = 3):
         self.min_text_length = min_text_length
-        self.max_promises = max_promises
+        self.max_candidates = max_candidates
 
     def curate(self, observation: NPCObservation) -> list[AtomCandidate]:
         text = observation.perceived_content.strip()
@@ -38,7 +42,8 @@ class RuleBasedMemoryCurator:
                 importance=0.4,
             )
         ]
-        for promise in self._extract_promises(text):
+        remaining_slots = max(0, self.max_candidates - len(candidates))
+        for promise in self._extract_promises(text, limit=remaining_slots):
             candidates.append(
                 self._candidate(
                     observation,
@@ -73,16 +78,18 @@ class RuleBasedMemoryCurator:
             importance=importance,
             emotional_valence=self._emotional_valence(observation),
             emotion=observation.emotion,
-            dedupe_key=f"{memory_type}:{self._slug(content)}",
+            dedupe_key=stable_dedupe_key(memory_type, content),
         )
 
-    def _extract_promises(self, text: str) -> list[str]:
+    def _extract_promises(self, text: str, *, limit: int) -> list[str]:
         promises: list[str] = []
+        if limit <= 0:
+            return promises
         for match in self._PROMISE_RE.finditer(text):
             promise = match.group(0).strip(" .!?。！？")
             if promise:
                 promises.append(promise)
-            if len(promises) >= self.max_promises:
+            if len(promises) >= limit:
                 break
         return promises
 
@@ -92,8 +99,3 @@ class RuleBasedMemoryCurator:
         if isinstance(valence, int | float):
             return max(-1.0, min(1.0, float(valence)))
         return 0.0
-
-    @staticmethod
-    def _slug(text: str) -> str:
-        words = re.findall(r"[a-z0-9]+", text.lower())
-        return "-".join(words[:12])

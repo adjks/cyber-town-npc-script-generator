@@ -61,12 +61,42 @@ def test_rule_based_curator_adds_up_to_three_promise_candidates():
         "episodic",
         "promise",
         "promise",
-        "promise",
     ]
     assert [
         candidate.content for candidate in candidates if candidate.memory_type == "promise"
     ] == [
         "I promise to bring a battery",
         "I will repair your drone",
-        "I promise to return at midnight",
+    ]
+
+
+def test_rule_based_curator_keeps_distinct_unicode_dedupe_keys():
+    curator = RuleBasedMemoryCurator()
+
+    first = curator.curate(_observation("阿岚说东桥今晚关闭。"))[0]
+    second = curator.curate(_observation("阿岚说西桥今晚关闭。"))[0]
+
+    assert first.dedupe_key
+    assert second.dedupe_key
+    assert first.dedupe_key != second.dedupe_key
+    assert "阿岚说东桥今晚关闭" in first.dedupe_key
+
+
+def test_rule_based_curator_detects_chinese_promises_without_word_boundary():
+    curator = RuleBasedMemoryCurator()
+
+    candidates = curator.curate(
+        _observation("我答应明天带来电池。还答应帮你修好无人机。")
+    )
+
+    assert [candidate.memory_type for candidate in candidates] == [
+        "episodic",
+        "promise",
+        "promise",
+    ]
+    assert [
+        candidate.content for candidate in candidates if candidate.memory_type == "promise"
+    ] == [
+        "我答应明天带来电池",
+        "还答应帮你修好无人机",
     ]
