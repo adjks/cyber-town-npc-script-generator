@@ -1,22 +1,29 @@
 from pathlib import Path
 import sys
+import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.config import Settings
 from backend.core import service as service_module
 from backend.core.service import NPCService
+from backend.provider.pi_rpc import PiRuntimeError
 
 TEST_BACKEND_DIR = Path.cwd() / "backend"
 
 
 class FakePiClient:
     instances = []
+    init_delay_seconds = 0
 
     def __init__(self, settings):
         self.settings = settings
         self.closed = False
         FakePiClient.instances.append(self)
+        if FakePiClient.init_delay_seconds:
+            time.sleep(FakePiClient.init_delay_seconds)
 
     def close(self):
         self.closed = True
@@ -60,6 +67,7 @@ def patch_service_dependencies(monkeypatch):
 
 def test_service_reuses_one_pi_client_for_runtime_and_status_generator(monkeypatch):
     FakePiClient.instances = []
+    FakePiClient.init_delay_seconds = 0
     FakeRuntime.instances = []
     patch_service_dependencies(monkeypatch)
 
@@ -76,6 +84,7 @@ def test_service_reuses_one_pi_client_for_runtime_and_status_generator(monkeypat
 
 def test_service_close_closes_cached_pi_client(monkeypatch):
     FakePiClient.instances = []
+    FakePiClient.init_delay_seconds = 0
     FakeRuntime.instances = []
     patch_service_dependencies(monkeypatch)
     npc_service = NPCService(Settings(backend_dir=TEST_BACKEND_DIR))
@@ -85,3 +94,54 @@ def test_service_close_closes_cached_pi_client(monkeypatch):
     npc_service.close()
 
     assert pi_client.closed is True
+
+
+def test_service_agent_runtime_is_singleton_under_concurrent_access(monkeypatch):
+    FakePiClient.instances = []
+    FakePiClient.init_delay_seconds = 0.02
+    FakeRuntime.instances = []
+    patch_service_dependencies(monkeypatch)
+    npc_service = NPCService(Settings(backend_dir=TEST_BACKEND_DIR))
+    workers = 8
+    start = threading.Barrier(workers)
+
+    def get_runtime():
+        start.wait(timeout=5)
+        return npc_service.agent_runtime
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        runtimes = list(executor.map(lambda _: get_runtime(), range(workers)))
+
+    assert len({id(runtime) for runtime in runtimes}) == 1
+    assert len(FakePiClient.instances) == 1
+    assert len(FakeRuntime.instances) == 1
+
+
+def test_service_close_is_idempotent_and_synchronized_with_runtime_creation(monkeypatch):
+    FakePiClient.instances = []
+    FakePiClient.init_delay_seconds = 0.02
+    FakeRuntime.instances = []
+    patch_service_dependencies(monkeypatch)
+    npc_service = NPCService(Settings(backend_dir=TEST_BACKEND_DIR))
+    workers = 8
+    start = threading.Barrier(workers)
+
+    def access_or_close(index):
+        start.wait(timeout=5)
+        if index % 2:
+            npc_service.close()
+            return None
+        try:
+            return npc_service.agent_runtime
+        except PiRuntimeError:
+            return "closed"
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        results = list(executor.map(access_or_close, range(workers)))
+
+    npc_service.close()
+
+    runtimes = [result for result in results if result not in (None, "closed")]
+    assert len({id(runtime) for runtime in runtimes}) <= 1
+    assert len(FakePiClient.instances) <= 1
+    assert all(client.closed for client in FakePiClient.instances)

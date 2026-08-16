@@ -52,3 +52,23 @@ def test_agent_runtime_has_no_langchain_imports_after_task_three():
 
     assert "langchain" not in source.lower()
     assert "ChatOpenAI" not in source
+
+
+def test_backend_main_has_no_openai_runtime_dependency_after_task_three():
+    requirements = (ROOT_DIR / "backend" / "requirements.txt").read_text().splitlines()
+    source = (ROOT_DIR / "backend" / "main.py").read_text()
+
+    assert "openai" not in requirements
+    assert "from openai" not in source
+    assert "APIConnectionError" not in source
+    assert "APIError" not in source
+
+
+def test_readme_describes_pi_runtime_after_task_three():
+    readme = (ROOT_DIR / "README.md").read_text(encoding="utf-8")
+    pi_readme = (PI_AGENT_DIR / "README.md").read_text(encoding="utf-8")
+
+    assert "LangChain" not in readme
+    assert "langchain" not in readme
+    assert "LangChain runtime dependencies" not in pi_readme
+    assert "Pi" in readme

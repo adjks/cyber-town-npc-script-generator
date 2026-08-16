@@ -5,7 +5,7 @@ Cyber Town 是一个可游玩的、具备长期记忆的 AI NPC 小镇。项目�
 ## 主要能力
 
 - Godot 4.6 像素风小镇、角色移动与邻近 NPC 交互。
-- 基于 LangChain 与 OpenAI 兼容 API 的 NPC 对话生成。
+- 基于本地 Pi JSON-RPC bridge 的 NPC 对话生成。
 - 槽位路由、安全过滤、情绪推断和关系状态更新。
 - SQLite 短期记忆、长期记忆与关系状态持久化。
 - Qdrant 本地向量检索，支持历史对话语义召回。
@@ -27,7 +27,7 @@ Report.pdf            项目报告
 | --- | --- |
 | 前端 | Godot 4.6、GDScript、Godot HTTPRequest |
 | API | Python 3.10+、FastAPI、Uvicorn、Pydantic v2 |
-| Agent | LangChain、langchain-openai、OpenAI 兼容模型接口 |
+| Agent | 本地 Pi coding agent、JSON-RPC、loopback OpenAI 兼容模型接口 |
 | 存储 | SQLite、Qdrant 本地向量库 |
 | 测试 | pytest |
 
@@ -59,17 +59,20 @@ source .venv/bin/activate
 pip install -r backend/requirements.txt
 ```
 
-### 3. 配置模型服务
+### 3. 配置本地 Pi 模型服务
 
 在 `backend/.env` 中创建本地配置：
 
 ```env
-LLM_API_KEY=your_api_key_here
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_MODEL_ID=gpt-4o-mini
+PI_ENABLED=true
+PI_COMMAND=pi
+PI_MODEL=local-model-id
+PI_BASE_URL=http://127.0.0.1:11434/v1
+PI_API_KEY=local
+PI_AGENT_DIR=backend/pi_agent
 ```
 
-也可以使用其他 OpenAI 兼容服务。请勿提交真实 API 密钥。
+`PI_BASE_URL` 必须指向本机 loopback 的 OpenAI 兼容服务。请勿提交真实 API 密钥或本地 `models.json`。
 
 ### 4. 启动后端
 

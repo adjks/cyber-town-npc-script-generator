@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import sys
+import threading
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from openai import APIConnectionError, APIError
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_ROOT.parent
@@ -30,7 +30,10 @@ def create_app(service=None) -> FastAPI:
         try:
             yield
         finally:
-            active_service = app.state.service
+            with app.state.service_lock:
+                app.state.service_closed = True
+                active_service = app.state.service
+                app.state.service = None
             close = getattr(active_service, "close", None)
             if close is not None:
                 close()
@@ -38,11 +41,16 @@ def create_app(service=None) -> FastAPI:
     app = FastAPI(title="Cyber Town Backend", lifespan=lifespan)
     app.state.service = service
     app.state.settings = Settings()
+    app.state.service_lock = threading.RLock()
+    app.state.service_closed = False
 
     def current_service():
-        if app.state.service is None:
-            app.state.service = NPCService(app.state.settings)
-        return app.state.service
+        with app.state.service_lock:
+            if app.state.service is None:
+                if app.state.service_closed:
+                    raise RuntimeError("NPC service is closed")
+                app.state.service = NPCService(app.state.settings)
+            return app.state.service
 
     @app.get("/health")
     def health():
@@ -80,25 +88,6 @@ def create_app(service=None) -> FastAPI:
                 detail={
                     "error": "Pi runtime unavailable",
                     "message": "Local Pi runtime is unavailable.",
-                },
-            ) from exc
-        except RuntimeError as exc:
-            message = str(exc)
-            if "langchain_openai" in message or "LLM" in message or "API key" in message:
-                raise HTTPException(
-                    status_code=503,
-                    detail={
-                        "error": "LLM not configured",
-                        "message": message,
-                    },
-                ) from exc
-            raise
-        except (APIConnectionError, APIError) as exc:
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "error": "LLM connection failed",
-                    "message": str(exc),
                 },
             ) from exc
 

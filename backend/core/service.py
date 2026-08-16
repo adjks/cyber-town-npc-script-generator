@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 try:
@@ -12,7 +13,7 @@ try:
     from backend.memory.store import MemoryStore
     from backend.memory.vector_store import HashEmbeddingProvider, VectorMemoryStore
     from backend.models import ChatRequest
-    from backend.provider.pi_rpc import PiRpcClient
+    from backend.provider.pi_rpc import PiRpcClient, PiRuntimeError
     from backend.town.batch_generator import BatchStatusGenerator
     from backend.town.relationship_manager import RelationshipManager
     from backend.town.state_manager import TownStateManager
@@ -26,7 +27,7 @@ except ImportError:
     from memory.store import MemoryStore
     from memory.vector_store import HashEmbeddingProvider, VectorMemoryStore
     from models import ChatRequest
-    from provider.pi_rpc import PiRpcClient
+    from provider.pi_rpc import PiRpcClient, PiRuntimeError
     from town.batch_generator import BatchStatusGenerator
     from town.relationship_manager import RelationshipManager
     from town.state_manager import TownStateManager
@@ -51,6 +52,8 @@ class NPCService:
         self.relationship_manager = RelationshipManager(self.memory_store)
         self._agent_runtime = agent_runtime
         self._pi_client = None
+        self._runtime_lock = threading.RLock()
+        self._closed = False
         self.dialogue_logger = DialogueLogger(settings.logs_dir)
         self.audit_logger = AuditLogger(settings.logs_dir)
         self.state_manager = TownStateManager(
@@ -60,11 +63,15 @@ class NPCService:
     @property
     def agent_runtime(self) -> Any:
         if self._agent_runtime is None:
-            if self._pi_client is None:
-                self._pi_client = PiRpcClient(self.settings)
-            self._agent_runtime = NPCAgentRuntime.from_settings(
-                self.settings, pi_client=self._pi_client
-            )
+            with self._runtime_lock:
+                if self._agent_runtime is None:
+                    if self._closed:
+                        raise PiRuntimeError("Pi NPC service is closed")
+                    if self._pi_client is None:
+                        self._pi_client = PiRpcClient(self.settings)
+                    self._agent_runtime = NPCAgentRuntime.from_settings(
+                        self.settings, pi_client=self._pi_client
+                    )
         return self._agent_runtime
 
     def health(self) -> dict[str, str]:
@@ -101,5 +108,11 @@ class NPCService:
         return self.relationship_manager.get(player_id, npc_id)
 
     def close(self) -> None:
-        if self._pi_client is not None:
-            self._pi_client.close()
+        with self._runtime_lock:
+            self._closed = True
+            pi_client = self._pi_client
+            self._pi_client = None
+            if pi_client is not None:
+                self._agent_runtime = None
+            if pi_client is not None:
+                pi_client.close()

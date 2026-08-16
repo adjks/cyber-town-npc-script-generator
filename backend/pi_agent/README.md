@@ -23,5 +23,4 @@ The checked-in defaults are local-only:
 
 Keep real `models.json` files and credentials untracked.
 
-The Python backend still keeps its existing LangChain runtime dependencies during Task 1.
-Remove them only when Task 3 replaces the runtime with the local Pi bridge.
+The Python backend talks to this local Pi bridge through `PiRpcClient`.
