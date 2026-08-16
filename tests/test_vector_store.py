@@ -31,6 +31,7 @@ def test_vector_store_filters_by_player_and_npc(tmp_path: Path):
             "epistemic_status": "experienced",
             "confidence": 0.6,
             "lifecycle_status": "active",
+            "record_kind": "legacy",
             "text": "Player likes music.",
             "score": pytest.approx(results[0]["score"]),
         }
@@ -178,6 +179,7 @@ def test_vector_store_backfills_legacy_payloads_before_searching(tmp_path: Path)
         assert results[0]["epistemic_status"] == "experienced"
         assert results[0]["confidence"] == 0.6
         assert results[0]["lifecycle_status"] == "active"
+        assert results[0]["record_kind"] == "legacy"
         assert (
             reopened_store.search_memories(
                 world_id="P1",
@@ -189,3 +191,68 @@ def test_vector_store_backfills_legacy_payloads_before_searching(tmp_path: Path)
         )
     finally:
         reopened_store.close()
+
+
+def test_vector_store_indexes_phase2_record_payload(tmp_path: Path):
+    store = VectorMemoryStore(
+        qdrant_path=tmp_path / "qdrant",
+        collection_name="test_memories",
+        embedding_provider=HashEmbeddingProvider(size=32),
+    )
+
+    try:
+        store.upsert_phase2_record(
+            memory_id="atom-1",
+            world_id="world-a",
+            npc_id="SV001",
+            text="Mira said the east bridge closes during neon storms.",
+            record_kind="atom",
+            memory_type="episodic",
+            visibility_scope="private_memory",
+            epistemic_status="heard",
+            confidence=0.8,
+            importance=0.4,
+            lifecycle_status="active",
+            source_event_id="event-1",
+            source_observation_id="obs-1",
+            source_actor_id="player-a",
+            subject_id="bridge-east",
+            predicate="closes_during",
+            object_id="neon-storms",
+            emotional_valence=-0.2,
+            emotion={"curiosity": 0.2},
+            dedupe_key="episodic:bridge-storms",
+            valid_from="2026-08-16T00:00:00+00:00",
+            valid_to=None,
+            created_at="2026-08-16T00:00:01+00:00",
+            updated_at="2026-08-16T00:00:02+00:00",
+            version=2,
+        )
+
+        results = store.search_memories(
+            world_id="world-a",
+            npc_id="SV001",
+            query="bridge storms",
+            allowed_scopes={"private_memory"},
+        )
+
+        assert results[0]["memory_id"] == "atom-1"
+        assert results[0]["record_kind"] == "atom"
+        assert results[0]["memory_type"] == "episodic"
+        assert results[0]["importance"] == 0.4
+        assert results[0]["source_event_id"] == "event-1"
+        assert results[0]["source_observation_id"] == "obs-1"
+        assert results[0]["source_actor_id"] == "player-a"
+        assert results[0]["subject_id"] == "bridge-east"
+        assert results[0]["predicate"] == "closes_during"
+        assert results[0]["object_id"] == "neon-storms"
+        assert results[0]["emotional_valence"] == -0.2
+        assert results[0]["emotion"] == {"curiosity": 0.2}
+        assert results[0]["dedupe_key"] == "episodic:bridge-storms"
+        assert results[0]["valid_from"] == "2026-08-16T00:00:00+00:00"
+        assert results[0]["valid_to"] is None
+        assert results[0]["created_at"] == "2026-08-16T00:00:01+00:00"
+        assert results[0]["updated_at"] == "2026-08-16T00:00:02+00:00"
+        assert results[0]["version"] == 2
+    finally:
+        store.close()

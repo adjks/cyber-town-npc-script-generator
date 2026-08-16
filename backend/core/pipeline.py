@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from backend.memory.models import SceneBlackboard
@@ -9,6 +10,8 @@ from backend.runtime.filters import precheck_guardrails
 from backend.runtime.retriever import retrieve_evidence
 from backend.runtime.router import route_message
 from backend.runtime.safety import build_refusal
+
+logger = logging.getLogger(__name__)
 
 
 class DialoguePipeline:
@@ -21,6 +24,7 @@ class DialoguePipeline:
         agent_runtime: Any,
         dialogue_logger: Any | None = None,
         audit_logger: Any | None = None,
+        memory_phase2_enabled: bool = False,
     ):
         self.registry = registry
         self.memory_store = memory_store
@@ -29,6 +33,7 @@ class DialoguePipeline:
         self.agent_runtime = agent_runtime
         self.dialogue_logger = dialogue_logger
         self.audit_logger = audit_logger
+        self.memory_phase2_enabled = memory_phase2_enabled
 
     def chat(self, npc_id: str, player_id: str, message: str) -> ChatResponse:
         world_id = player_id
@@ -37,7 +42,14 @@ class DialoguePipeline:
             scene_blackboard = self.memory_store.get_scene_blackboard(world_id, npc_id)
         except Exception as exc:
             scene_blackboard = None
-            scene_blackboard_error = str(exc)
+            logger.exception(
+                "Scene blackboard read failed: world_id=%s npc_id=%s",
+                world_id,
+                npc_id,
+            )
+            scene_blackboard_error = _safe_error(
+                "scene_blackboard_unavailable", exc
+            )
 
         npc_model = self.registry.get_npc(npc_id)
         npc = npc_model.model_dump()
@@ -103,19 +115,53 @@ class DialoguePipeline:
             player_id, npc_id, "npc", reply, emotion, route["slot"]
         )
         memory_text = f"Player said: {message} NPC replied: {reply}"
-        memory_id = self.memory_store.add_long_memory(
-            player_id, npc_id, memory_text, emotion
-        )
-        self.vector_store.upsert_memory(
-            memory_id,
-            player_id,
-            npc_id,
-            memory_text,
-            world_id=world_id,
-            visibility_scope="private_memory",
-            epistemic_status="experienced",
-            confidence=0.6,
-        )
+        memory_phase2_audit = None
+        memory_event_error = None
+        if self.memory_phase2_enabled:
+            try:
+                event, observation, job = self.memory_store.record_observation(
+                    world_id=world_id,
+                    npc_id=npc_id,
+                    event_type="dialogue_turn",
+                    content={
+                        "player_message": message,
+                        "npc_reply": reply,
+                        "slot": route["slot"],
+                        "emotion": emotion,
+                    },
+                    location_id=None,
+                    participants=[player_id, npc_id],
+                    acquisition_mode="experienced",
+                    perceived_content=memory_text,
+                    confidence=0.6,
+                )
+                memory_phase2_audit = {
+                    "event_id": event.event_id,
+                    "observation_id": observation.observation_id,
+                    "job_id": job.job_id,
+                    "enqueued": True,
+                }
+            except Exception as exc:
+                logger.exception(
+                    "Memory phase two observation enqueue failed: world_id=%s npc_id=%s",
+                    world_id,
+                    npc_id,
+                )
+                memory_event_error = _safe_error("memory_event_unavailable", exc)
+        else:
+            memory_id = self.memory_store.add_long_memory(
+                player_id, npc_id, memory_text, emotion
+            )
+            self.vector_store.upsert_memory(
+                memory_id,
+                player_id,
+                npc_id,
+                memory_text,
+                world_id=world_id,
+                visibility_scope="private_memory",
+                epistemic_status="experienced",
+                confidence=0.6,
+            )
         relationship_state = self.relationship_manager.update(
             player_id, npc_id, message, emotion, denied
         )
@@ -133,7 +179,15 @@ class DialoguePipeline:
                 world_id, npc_id, next_scene_blackboard
             )
         except Exception as exc:
-            scene_blackboard_error = _combine_errors(scene_blackboard_error, str(exc))
+            logger.exception(
+                "Scene blackboard write failed: world_id=%s npc_id=%s",
+                world_id,
+                npc_id,
+            )
+            scene_blackboard_error = _combine_errors(
+                scene_blackboard_error,
+                _safe_error("scene_blackboard_unavailable", exc),
+            )
 
         knowledge_boundary = evidence_result["audit"].get("knowledge_boundary")
         if denied:
@@ -163,6 +217,10 @@ class DialoguePipeline:
         )
         if scene_blackboard_error is not None:
             response.audit["scene_blackboard_error"] = scene_blackboard_error
+        if memory_phase2_audit is not None:
+            response.audit["memory_phase2"] = memory_phase2_audit
+        if memory_event_error is not None:
+            response.audit["memory_event_error"] = memory_event_error
         if self.dialogue_logger:
             self.dialogue_logger.log(player_id, npc_id, message, reply, emotion)
         if self.audit_logger:
@@ -185,5 +243,11 @@ def _registry_value(registry: Any, name: str) -> Any:
     return value
 
 
-def _combine_errors(existing: str | None, error: str) -> str:
-    return error if existing is None else f"{existing}; {error}"
+def _safe_error(code: str, exc: Exception) -> dict[str, str]:
+    return {"code": code, "type": type(exc).__name__}
+
+
+def _combine_errors(
+    existing: dict[str, str] | None, error: dict[str, str]
+) -> dict[str, str]:
+    return error if existing is None else existing

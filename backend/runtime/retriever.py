@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import logging
 import re
+from collections import Counter
 from collections.abc import Iterable
+
+logger = logging.getLogger(__name__)
 
 SPECIAL_GENERATIVE_SLOTS = {
     "past_story",
@@ -112,6 +116,22 @@ def _copy_evidence_rows(rows: list) -> list:
     return copied
 
 
+def _count_record_kinds(rows: list) -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for row in rows:
+        record_kind = None
+        if isinstance(row, dict):
+            record_kind = row.get("record_kind")
+        if not isinstance(record_kind, str) or not record_kind.strip():
+            record_kind = "unknown"
+        counts[record_kind] += 1
+    return dict(sorted(counts.items()))
+
+
+def _safe_error(code: str, exc: Exception) -> dict[str, str]:
+    return {"code": code, "type": type(exc).__name__}
+
+
 def retrieve_evidence(
     message: str,
     player_id: str,
@@ -141,18 +161,27 @@ def retrieve_evidence(
         )
     except Exception as exc:
         short_memory = []
-        audit["short_memory_error"] = str(exc)
+        logger.exception(
+            "Short memory retrieval failed: player_id=%s npc_id=%s",
+            player_id,
+            npc_id,
+        )
+        audit["short_memory_error"] = _safe_error("short_memory_unavailable", exc)
 
-    try:
-        search_memories = vector_store.search_memories
-    except AttributeError:
+    search_memories = getattr(vector_store, "search_memories", None)
+    if search_memories is None:
         try:
             long_memory = _copy_evidence_rows(
                 vector_store.search(player_id, npc_id, message, limit=5)
             )
         except Exception as exc:
             long_memory = []
-            audit["long_memory_error"] = str(exc)
+            logger.exception(
+                "Legacy vector retrieval failed: player_id=%s npc_id=%s",
+                player_id,
+                npc_id,
+            )
+            audit["long_memory_error"] = _safe_error("long_memory_unavailable", exc)
     else:
         try:
             long_memory = _copy_evidence_rows(
@@ -166,7 +195,12 @@ def retrieve_evidence(
             )
         except Exception as exc:
             long_memory = []
-            audit["long_memory_error"] = str(exc)
+            logger.exception(
+                "Scoped vector retrieval failed: world_id=%s npc_id=%s",
+                resolved_world_id,
+                npc_id,
+            )
+            audit["long_memory_error"] = _safe_error("long_memory_unavailable", exc)
 
     missing_lore = not lore
     insufficient = (
@@ -182,6 +216,7 @@ def retrieve_evidence(
             "lore_count": len(lore),
             "short_memory_count": len(short_memory),
             "long_memory_count": len(long_memory),
+            "record_kind_counts": _count_record_kinds(long_memory),
             "knowledge_boundary": {
                 "enforced": True,
                 "world_id": resolved_world_id,

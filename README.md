@@ -5,11 +5,12 @@ Cyber Town 是一个可游玩的、具备长期记忆的 AI NPC 小镇。项目�
 ## 主要能力
 
 - Godot 4.6 像素风小镇、角色移动与邻近 NPC 交互。
-- 基于 LangChain 与 OpenAI 兼容 API 的 NPC 对话生成。
+- 基于本地 Pi JSON-RPC bridge 的 NPC 对话生成。
 - 槽位路由、安全过滤、情绪推断和关系状态更新。
 - SQLite 短期记忆、长期记忆与关系状态持久化。
 - Qdrant 本地向量检索，支持历史对话语义召回。
 - NPC Memory Phase 1：向量记忆带有世界、NPC、可见范围、认知状态、置信度和生命周期元数据；检索前执行硬过滤；每个 NPC 拥有独立的 Scene Blackboard；检索失败会降级为空记忆并记录审计信息。
+- NPC Memory Phase 2：可选启用 World Event、NPC Observation、持久化 outbox、Memory Atom 和 Perspective Scene；关闭时保持 Phase 1 直接写入长期记忆的行为。
 
 ## 项目结构
 
@@ -27,7 +28,7 @@ Report.pdf            项目报告
 | --- | --- |
 | 前端 | Godot 4.6、GDScript、Godot HTTPRequest |
 | API | Python 3.10+、FastAPI、Uvicorn、Pydantic v2 |
-| Agent | LangChain、langchain-openai、OpenAI 兼容模型接口 |
+| Agent | 本地 Pi coding agent、JSON-RPC、loopback OpenAI 兼容模型接口 |
 | 存储 | SQLite、Qdrant 本地向量库 |
 | 测试 | pytest |
 
@@ -59,17 +60,36 @@ source .venv/bin/activate
 pip install -r backend/requirements.txt
 ```
 
-### 3. 配置模型服务
+### 3. 配置本地 Pi 模型服务
+
+Pi 运行时需要 Node.js 22.19.0 或更新版本。先在 `backend/pi_agent` 使用锁文件安装 Pi 依赖：
+
+```powershell
+cd backend\pi_agent
+npm ci --ignore-scripts
+Copy-Item models.json.example models.json
+cd ..\..
+```
+
+`models.json` 只应填写本地模型 ID、loopback 端口和本机占位密钥；项目不提供远程默认模型，不需要提交该文件。
 
 在 `backend/.env` 中创建本地配置：
 
 ```env
-LLM_API_KEY=your_api_key_here
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_MODEL_ID=gpt-4o-mini
+PI_ENABLED=true
+PI_MODEL=local-model-id
+PI_BASE_URL=http://127.0.0.1:11434/v1
+PI_API_KEY=local
+PI_AGENT_DIR=pi_agent
+MEMORY_PHASE2_ENABLED=false
+MEMORY_WORKER_MAX_JOBS=4
 ```
 
-也可以使用其他 OpenAI 兼容服务。请勿提交真实 API 密钥。
+`PI_AGENT_DIR` 是相对 `backend/.env` 所在目录解析的路径；默认运行命令会解析为该目录下的 `node_modules/.bin/pi`，Windows 上为 `node_modules/.bin/pi.cmd`。`PI_BASE_URL` 必须指向本机 loopback 的 OpenAI 兼容服务，例如 `http://127.0.0.1:11434/v1`。不要提交真实 API 密钥、本地 `models.json` 或任何 Pi 凭据。
+
+Python 后端会将锁文件安装的本地 Pi 作为本机子进程启动，并通过 stdin/stdout JSON-RPC 调用 `pi --mode rpc --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files`；不会启动远程 bridge，也不会监听 Pi 网络端口。Pi 是本地受信任进程而不是沙箱，仍会继承启动用户权限；生产环境应使用权限受限的 OS 用户、容器或等效隔离。Pi 不可用、配置错误、超时、子进程退出或返回无效 JSON 时，`POST /chat` 返回 HTTP 503 和脱敏后的 `Pi runtime unavailable` 错误。
+
+`MEMORY_PHASE2_ENABLED` 默认关闭。关闭时，聊天仍按 Phase 1 路径同步写入 `long_term_memories` 并更新 Qdrant；开启时，聊天响应只同步写入 World Event、当前 NPC 的 Observation 和 outbox job，随后由 FastAPI `BackgroundTasks` 调用内置 worker drain，最多处理 `MEMORY_WORKER_MAX_JOBS` 个待处理任务。
 
 ### 4. 启动后端
 
@@ -106,7 +126,9 @@ frontend/godot/scripts/config/api_config.gd
 
 游戏中靠近 NPC 后按 `E` 打开对话面板。
 
-## 记忆架构（Phase 1）
+## 记忆架构
+
+### Phase 1 默认路径
 
 ```text
 固定 NPC 人设
@@ -133,6 +155,25 @@ visibility_scope ∈ {private_memory, public_knowledge}
 
 - [Phase 1 中文设计文档](docs/superpowers/specs/2026-08-06-memory-phase-1-design.md)
 - [Phase 1 实施计划](docs/superpowers/plans/2026-08-06-memory-phase-1.md)
+
+### Phase 2 可选路径
+
+```text
+玩家消息 + NPC 回复
+      ↓
+World Event + NPC Observation + pending job
+      ↓
+MemoryProcessor
+      ↓
+Memory Atom + closed Perspective Scene 向量索引
+```
+
+Phase 2 仍然使用 `world_id = player_id` 作为默认隔离世界。`POST /chat` 的 JSON 契约保持不变；开启 Phase 2 后，响应审计会包含 `memory_phase2` 的 `event_id`、`observation_id`、`job_id` 和 `enqueued` 标记。`GET /npcs/{npc_id}/memories` 优先返回 active Atom，并把旧长期记忆标记为 `legacy` 后附加返回。
+
+详细设计见：
+
+- [Phase 2 中文设计文档](docs/superpowers/specs/2026-08-16-memory-phase-2-design.md)
+- [Phase 2 实施计划](docs/superpowers/plans/2026-08-16-memory-phase-2.md)
 
 ## 测试
 

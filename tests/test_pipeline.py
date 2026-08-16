@@ -59,10 +59,12 @@ class FakeMemory:
     def __init__(self):
         self.dialogue = []
         self.long_memories = []
+        self.recorded_observations = []
         self.scene_blackboards = []
         self.scene_blackboard = None
         self.scene_blackboard_read_error = None
         self.scene_blackboard_write_error = None
+        self.record_observation_error = None
 
     def append_dialogue(self, *args):
         self.dialogue.append(args)
@@ -70,6 +72,21 @@ class FakeMemory:
     def add_long_memory(self, player_id, npc_id, text, emotion):
         self.long_memories.append((player_id, npc_id, text, emotion))
         return f"m{len(self.long_memories)}"
+
+    def record_observation(self, **kwargs):
+        if self.record_observation_error:
+            raise self.record_observation_error
+        self.recorded_observations.append(kwargs)
+
+        class Record:
+            def __init__(self, **values):
+                self.__dict__.update(values)
+
+        return (
+            Record(event_id="evt-1"),
+            Record(observation_id="obs-1"),
+            Record(job_id="job-1"),
+        )
 
     def get_short_memory(self, player_id, npc_id):
         return [{"speaker": "player", "text": "previous hello", "emotion": "neutral"}]
@@ -150,7 +167,12 @@ class FakeAuditLogger:
         self.calls.append(payload)
 
 
-def build_pipeline(npc=None, dialogue_logger=None, audit_logger=None):
+def build_pipeline(
+    npc=None,
+    dialogue_logger=None,
+    audit_logger=None,
+    memory_phase2_enabled=False,
+):
     memory = FakeMemory()
     vector = FakeVector()
     relationship = FakeRelationship()
@@ -163,6 +185,7 @@ def build_pipeline(npc=None, dialogue_logger=None, audit_logger=None):
         agent_runtime=agent,
         dialogue_logger=dialogue_logger,
         audit_logger=audit_logger,
+        memory_phase2_enabled=memory_phase2_enabled,
     )
     return pipeline, memory, vector, relationship, agent
 
@@ -193,7 +216,10 @@ def test_pipeline_continues_allowed_chat_when_vector_retrieval_fails():
 
     assert response.reply == "Hey there."
     assert response.evidence.long_memory == []
-    assert response.audit["retrieval"]["long_memory_error"] == "vector retrieval unavailable"
+    assert response.audit["retrieval"]["long_memory_error"] == {
+        "code": "long_memory_unavailable",
+        "type": "RuntimeError",
+    }
     assert len(agent.calls) == 1
 
 
@@ -241,26 +267,37 @@ def test_pipeline_refuses_guardrail_and_skips_agent():
 
 def test_pipeline_continues_when_scene_blackboard_read_fails():
     pipeline, memory, _, _, agent = build_pipeline()
-    memory.scene_blackboard_read_error = RuntimeError("blackboard read unavailable")
+    memory.scene_blackboard_read_error = RuntimeError(
+        "blackboard read unavailable secret=sk-test db=C:/prod/app.db"
+    )
 
     response = pipeline.chat("SV002", "P1", "hello")
 
     assert response.reply == "Hey there."
     assert agent.calls[0]["scene_blackboard"] is None
-    assert response.audit["scene_blackboard_error"] == "blackboard read unavailable"
+    assert response.audit["scene_blackboard_error"] == {
+        "code": "scene_blackboard_unavailable",
+        "type": "RuntimeError",
+    }
+    assert "sk-test" not in str(response.audit)
+    assert "C:/prod/app.db" not in str(response.audit)
 
 
 def test_pipeline_continues_when_scene_blackboard_write_fails():
     pipeline, memory, _, _, _ = build_pipeline()
 
     def fail_save(*args):
-        raise RuntimeError("blackboard write unavailable")
+        raise RuntimeError("blackboard write unavailable secret=sk-test")
 
     memory.save_scene_blackboard = fail_save
     response = pipeline.chat("SV002", "P1", "hello")
 
     assert response.reply == "Hey there."
-    assert response.audit["scene_blackboard_error"] == "blackboard write unavailable"
+    assert response.audit["scene_blackboard_error"] == {
+        "code": "scene_blackboard_unavailable",
+        "type": "RuntimeError",
+    }
+    assert "sk-test" not in str(response.audit)
 
 
 def test_pipeline_writes_optional_logs():
@@ -277,3 +314,67 @@ def test_pipeline_writes_optional_logs():
     ]
     assert audit_logger.calls[0]["slot"] == response.slot
     assert audit_logger.calls[0]["audit"]["filter_allowed"] is True
+
+
+def test_pipeline_server_audit_log_keeps_sanitized_error_diagnostics():
+    audit_logger = FakeAuditLogger()
+    pipeline, memory, _, _, _ = build_pipeline(audit_logger=audit_logger)
+    memory.scene_blackboard_read_error = RuntimeError("blackboard db=C:/prod/app.db")
+
+    response = pipeline.chat("SV002", "P1", "hello")
+
+    assert response.audit["scene_blackboard_error"] == {
+        "code": "scene_blackboard_unavailable",
+        "type": "RuntimeError",
+    }
+    assert audit_logger.calls[0]["audit"]["scene_blackboard_error"] == {
+        "code": "scene_blackboard_unavailable",
+        "type": "RuntimeError",
+    }
+
+
+def test_pipeline_phase_two_enqueues_event_instead_of_legacy_memory():
+    pipeline, memory, vector, _, _ = build_pipeline(memory_phase2_enabled=True)
+
+    response = pipeline.chat("SV002", "P1", "I will meet Shane tonight")
+
+    assert memory.recorded_observations[0]["world_id"] == "P1"
+    assert memory.recorded_observations[0]["npc_id"] == "SV002"
+    assert memory.recorded_observations[0]["event_type"] == "dialogue_turn"
+    assert memory.recorded_observations[0]["content"] == {
+        "player_message": "I will meet Shane tonight",
+        "npc_reply": "Hey there.",
+        "slot": "small_talk",
+        "emotion": "friendly",
+    }
+    assert memory.recorded_observations[0]["participants"] == ["P1", "SV002"]
+    assert memory.recorded_observations[0]["perceived_content"] == (
+        "Player said: I will meet Shane tonight NPC replied: Hey there."
+    )
+    assert memory.long_memories == []
+    assert vector.upserts == []
+    assert response.audit["memory_phase2"] == {
+        "event_id": "evt-1",
+        "observation_id": "obs-1",
+        "job_id": "job-1",
+        "enqueued": True,
+    }
+
+
+def test_pipeline_phase_two_audits_observation_errors_without_changing_reply():
+    pipeline, memory, vector, _, _ = build_pipeline(memory_phase2_enabled=True)
+    memory.record_observation_error = RuntimeError(
+        "sqlite locked secret=sk-test db=C:/prod/app.db"
+    )
+
+    response = pipeline.chat("SV002", "P1", "hello")
+
+    assert response.reply == "Hey there."
+    assert response.audit["memory_event_error"] == {
+        "code": "memory_event_unavailable",
+        "type": "RuntimeError",
+    }
+    assert "sk-test" not in str(response.audit)
+    assert "C:/prod/app.db" not in str(response.audit)
+    assert memory.long_memories == []
+    assert vector.upserts == []

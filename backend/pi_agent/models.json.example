@@ -1,0 +1,11 @@
+{
+  "models": [
+    {
+      "id": "local-model-id",
+      "provider": "openai-compatible",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "apiKey": "local",
+      "model": "local-model-id"
+    }
+  ]
+}

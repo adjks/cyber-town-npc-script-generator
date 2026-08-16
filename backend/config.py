@@ -20,6 +20,46 @@ def _env_or_none(name: str) -> Optional[str]:
     return os.getenv(name) or None
 
 
+def _env_bool_or_default(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _resolve_pi_agent_dir(backend_dir: Path, value: Optional[Path | str]) -> Path:
+    default_dir = backend_dir / "pi_agent"
+    candidate = Path(value) if value else default_dir
+    if not candidate.is_absolute():
+        candidate = backend_dir / candidate
+
+    resolved_default = default_dir.resolve()
+    resolved_candidate = candidate.resolve()
+    if (
+        resolved_candidate != resolved_default
+        and resolved_default not in resolved_candidate.parents
+    ):
+        raise ValueError(
+            f"PI_AGENT_DIR must resolve inside {resolved_default}, got {resolved_candidate}"
+        )
+    return candidate
+
+
+def _resolve_pi_command(pi_agent_dir: Path, value: Optional[Path | str]) -> str:
+    command = Path(value) if value else Path("pi")
+    if command.is_absolute():
+        return str(command)
+
+    if len(command.parts) == 1:
+        command = pi_agent_dir / "node_modules" / ".bin" / command
+    else:
+        command = pi_agent_dir / command
+
+    if os.name == "nt" and command.suffix == "":
+        command = command.with_suffix(".cmd")
+    return str(command)
+
+
 @dataclass
 class Settings:
     backend_dir: Path = field(default_factory=_default_backend_dir)
@@ -30,6 +70,16 @@ class Settings:
     qdrant_collection: Optional[str] = None
     short_memory_limit: Optional[int] = None
     status_refresh_seconds: Optional[float] = None
+    pi_enabled: Optional[bool] = None
+    pi_command: Optional[str] = None
+    pi_timeout_seconds: Optional[float] = None
+    pi_model: Optional[str] = None
+    pi_base_url: Optional[str] = None
+    pi_api_key: Optional[str] = None
+    pi_agent_dir: Optional[Path] = None
+    memory_phase2_enabled: Optional[bool] = None
+    memory_worker_max_jobs: Optional[int] = None
+    memory_worker_lease_seconds: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.backend_dir = Path(self.backend_dir)
@@ -53,6 +103,44 @@ class Settings:
         if self.status_refresh_seconds is None:
             self.status_refresh_seconds = int(
                 _env_or_default("STATUS_REFRESH_SECONDS", "30")
+            )
+        if self.pi_enabled is None:
+            self.pi_enabled = _env_bool_or_default("PI_ENABLED", True)
+        if self.pi_timeout_seconds is None:
+            self.pi_timeout_seconds = int(_env_or_default("PI_TIMEOUT_SECONDS", "30"))
+        if self.pi_model is None:
+            self.pi_model = _env_or_default("PI_MODEL", "local-model-id")
+        if self.pi_base_url is None:
+            self.pi_base_url = _env_or_default(
+                "PI_BASE_URL", "http://127.0.0.1:11434/v1"
+            )
+        if self.pi_api_key is None:
+            self.pi_api_key = _env_or_default("PI_API_KEY", "local")
+        if self.pi_agent_dir is None:
+            self.pi_agent_dir = _resolve_pi_agent_dir(
+                self.backend_dir, os.getenv("PI_AGENT_DIR")
+            )
+        else:
+            self.pi_agent_dir = _resolve_pi_agent_dir(
+                self.backend_dir, self.pi_agent_dir
+            )
+        if self.pi_command is None:
+            self.pi_command = _resolve_pi_command(
+                self.pi_agent_dir, os.getenv("PI_COMMAND")
+            )
+        else:
+            self.pi_command = _resolve_pi_command(self.pi_agent_dir, self.pi_command)
+        if self.memory_phase2_enabled is None:
+            self.memory_phase2_enabled = _env_bool_or_default(
+                "MEMORY_PHASE2_ENABLED", False
+            )
+        if self.memory_worker_max_jobs is None:
+            self.memory_worker_max_jobs = int(
+                _env_or_default("MEMORY_WORKER_MAX_JOBS", "4")
+            )
+        if self.memory_worker_lease_seconds is None:
+            self.memory_worker_lease_seconds = int(
+                _env_or_default("MEMORY_WORKER_LEASE_SECONDS", "300")
             )
 
     @property

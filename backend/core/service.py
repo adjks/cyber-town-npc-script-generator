@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 try:
@@ -9,9 +10,12 @@ try:
     from backend.core.registry import NPCRegistry
     from backend.logging_utils.audit_logger import AuditLogger
     from backend.logging_utils.dialogue_logger import DialogueLogger
+    from backend.memory.curator import RuleBasedMemoryCurator
+    from backend.memory.processor import MemoryProcessor
     from backend.memory.store import MemoryStore
     from backend.memory.vector_store import HashEmbeddingProvider, VectorMemoryStore
     from backend.models import ChatRequest
+    from backend.provider.pi_rpc import PiRpcClient, PiRuntimeError
     from backend.town.batch_generator import BatchStatusGenerator
     from backend.town.relationship_manager import RelationshipManager
     from backend.town.state_manager import TownStateManager
@@ -22,9 +26,12 @@ except ImportError:
     from core.registry import NPCRegistry
     from logging_utils.audit_logger import AuditLogger
     from logging_utils.dialogue_logger import DialogueLogger
+    from memory.curator import RuleBasedMemoryCurator
+    from memory.processor import MemoryProcessor
     from memory.store import MemoryStore
     from memory.vector_store import HashEmbeddingProvider, VectorMemoryStore
     from models import ChatRequest
+    from provider.pi_rpc import PiRpcClient, PiRuntimeError
     from town.batch_generator import BatchStatusGenerator
     from town.relationship_manager import RelationshipManager
     from town.state_manager import TownStateManager
@@ -47,7 +54,16 @@ class NPCService:
             HashEmbeddingProvider(),
         )
         self.relationship_manager = RelationshipManager(self.memory_store)
+        self.memory_processor = MemoryProcessor(
+            self.memory_store,
+            self.vector_store,
+            RuleBasedMemoryCurator(),
+            processing_lease_seconds=settings.memory_worker_lease_seconds,
+        )
         self._agent_runtime = agent_runtime
+        self._pi_client = None
+        self._runtime_lock = threading.RLock()
+        self._closed = False
         self.dialogue_logger = DialogueLogger(settings.logs_dir)
         self.audit_logger = AuditLogger(settings.logs_dir)
         self.state_manager = TownStateManager(
@@ -57,7 +73,15 @@ class NPCService:
     @property
     def agent_runtime(self) -> Any:
         if self._agent_runtime is None:
-            self._agent_runtime = NPCAgentRuntime.from_settings(self.settings)
+            with self._runtime_lock:
+                if self._agent_runtime is None:
+                    if self._closed:
+                        raise PiRuntimeError("Pi NPC service is closed")
+                    if self._pi_client is None:
+                        self._pi_client = PiRpcClient(self.settings)
+                    self._agent_runtime = NPCAgentRuntime.from_settings(
+                        self.settings, pi_client=self._pi_client
+                    )
         return self._agent_runtime
 
     def health(self) -> dict[str, str]:
@@ -78,17 +102,89 @@ class NPCService:
             agent_runtime=self.agent_runtime,
             dialogue_logger=self.dialogue_logger,
             audit_logger=self.audit_logger,
+            memory_phase2_enabled=self.settings.memory_phase2_enabled,
         )
         return pipeline.chat(request.npc_id, request.player_id, request.message)
+
+    def drain_memory_jobs(self, max_jobs: int | None = None) -> int:
+        job_limit = max_jobs
+        if job_limit is None:
+            job_limit = self.settings.memory_worker_max_jobs
+        return self.memory_processor.drain_pending_jobs(max_jobs=job_limit)
 
     def get_statuses(self):
         return self.state_manager.get_statuses()
 
     def get_memories(self, player_id: str, npc_id: str) -> list[dict[str, Any]]:
-        return [
+        legacy_memories = [
             dict(record)
             for record in self.memory_store.list_long_memories(player_id, npc_id)
         ]
+        for record in legacy_memories:
+            record.setdefault("record_kind", "legacy")
+
+        if not self.settings.memory_phase2_enabled:
+            return legacy_memories
+
+        phase2_memories = [
+            self._atom_to_memory_record(atom)
+            for atom in self.memory_store.list_active_atoms(player_id, npc_id)
+        ]
+        phase2_ids = {
+            record["memory_id"] for record in phase2_memories if record.get("memory_id")
+        }
+        unique_legacy_memories = [
+            record
+            for record in legacy_memories
+            if not record.get("memory_id") or record["memory_id"] not in phase2_ids
+        ]
+        return [*phase2_memories, *unique_legacy_memories]
+
+    @staticmethod
+    def _atom_to_memory_record(atom: Any) -> dict[str, Any]:
+        return {
+            "memory_id": atom.memory_id,
+            "player_id": atom.world_id,
+            "npc_id": atom.npc_id,
+            "text": atom.content,
+            "source": "phase2_atom",
+            "emotion": "neutral",
+            "created_at": atom.created_at,
+            "record_kind": "atom",
+            "memory_type": atom.memory_type,
+            "epistemic_status": atom.epistemic_status,
+            "source_event_id": atom.source_event_id,
+            "source_observation_id": atom.source_observation_id,
+            "source_actor_id": atom.source_actor_id,
+            "subject_id": atom.subject_id,
+            "predicate": atom.predicate,
+            "object_id": atom.object_id,
+            "confidence": atom.confidence,
+            "importance": atom.importance,
+            "emotional_valence": atom.emotional_valence,
+            "emotion": atom.emotion,
+            "visibility_scope": atom.visibility_scope,
+            "lifecycle_status": atom.lifecycle_status,
+            "version": atom.version,
+            "dedupe_key": atom.dedupe_key,
+            "valid_from": atom.valid_from,
+            "valid_to": atom.valid_to,
+            "updated_at": atom.updated_at,
+        }
 
     def get_relationship(self, player_id: str, npc_id: str):
         return self.relationship_manager.get(player_id, npc_id)
+
+    def close(self) -> None:
+        with self._runtime_lock:
+            self._closed = True
+            pi_client = self._pi_client
+            self._pi_client = None
+            if pi_client is not None:
+                self._agent_runtime = None
+            if pi_client is not None:
+                shutdown = getattr(pi_client, "shutdown", None)
+                if shutdown is not None:
+                    shutdown()
+                else:
+                    pi_client.close()
