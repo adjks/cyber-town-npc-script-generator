@@ -4,6 +4,8 @@ import io
 import json
 from pathlib import Path
 import sys
+import threading
+import time
 
 import pytest
 
@@ -14,16 +16,29 @@ from backend.provider.pi_rpc import PiRpcClient, PiRuntimeError
 
 
 class FakeStdout:
-    def __init__(self, lines: list[str] | None = None, exc: Exception | None = None):
+    def __init__(
+        self,
+        lines: list[str] | None = None,
+        exc: Exception | None = None,
+        block: bool = False,
+    ):
         self._lines = list(lines or [])
         self._exc = exc
+        self._block = block
+        self._released = threading.Event()
 
     def readline(self) -> str:
         if self._exc is not None:
             raise self._exc
+        if self._block:
+            self._released.wait()
+            return ""
         if not self._lines:
             return ""
         return self._lines.pop(0)
+
+    def close(self) -> None:
+        self._released.set()
 
 
 class RecordingStdin(io.StringIO):
@@ -35,17 +50,34 @@ class RecordingStdin(io.StringIO):
         self.close_requested = True
 
 
+class FakeStderr:
+    def __init__(self, lines: list[str] | None = None):
+        self._lines = list(lines or [])
+        self.closed = False
+
+    def readline(self) -> str:
+        if self._lines:
+            return self._lines.pop(0)
+        time.sleep(0.001)
+        return ""
+
+    def close(self) -> None:
+        self.closed = True
+
+
 class FakeProcess:
     def __init__(
         self,
         stdout_lines: list[str] | None = None,
         stderr: str = "",
+        stderr_lines: list[str] | None = None,
         returncode: int | None = None,
         stdout_exc: Exception | None = None,
+        stdout_blocks: bool = False,
     ):
         self.stdin = RecordingStdin()
-        self.stdout = FakeStdout(stdout_lines, stdout_exc)
-        self.stderr = io.StringIO(stderr)
+        self.stdout = FakeStdout(stdout_lines, stdout_exc, stdout_blocks)
+        self.stderr = FakeStderr(stderr_lines) if stderr_lines is not None else io.StringIO(stderr)
         self.returncode = returncode
         self.terminated = False
         self.killed = False
@@ -58,28 +90,35 @@ class FakeProcess:
         self.waited = True
         if self.returncode is None:
             self.returncode = 0
+        self.stdout.close()
         return self.returncode
 
     def terminate(self) -> None:
         self.terminated = True
+        self.stdout.close()
 
     def kill(self) -> None:
         self.killed = True
         self.returncode = -9
+        self.stdout.close()
 
 
 class FakeFactory:
-    def __init__(self, process: FakeProcess):
-        self.process = process
+    def __init__(self, process: FakeProcess | list[FakeProcess]):
+        self.processes = process if isinstance(process, list) else [process]
         self.calls: list[dict[str, object]] = []
 
     def __call__(self, command: list[str], **kwargs: object) -> FakeProcess:
         self.calls.append({"command": command, **kwargs})
-        return self.process
+        return self.processes.pop(0)
 
 
 def rpc_result(request_id: int, result: object) -> str:
     return json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}) + "\n"
+
+
+def rpc_notification(method: str = "$/progress") -> str:
+    return json.dumps({"jsonrpc": "2.0", "method": method, "params": {}}) + "\n"
 
 
 def make_settings(tmp_path: Path, **overrides: object) -> Settings:
@@ -98,12 +137,15 @@ def make_settings(tmp_path: Path, **overrides: object) -> Settings:
     return Settings(**values)
 
 
-def test_starts_pi_with_strict_rpc_args_cwd_and_secret_env(tmp_path: Path):
+def test_lazy_starts_pi_with_strict_rpc_args_cwd_and_secret_env(tmp_path: Path):
     process = FakeProcess([rpc_result(1, {"ok": True}), rpc_result(2, {"final": "hi"})])
     factory = FakeFactory(process)
     settings = make_settings(tmp_path)
+    client = PiRpcClient(settings, process_factory=factory)
 
-    result = PiRpcClient(settings, process_factory=factory).generate("hello")
+    assert factory.calls == []
+
+    result = client.generate("hello")
 
     assert result == "hi"
     assert factory.calls[0]["command"] == ["local-pi", "--mode", "rpc", "--no-session"]
@@ -113,6 +155,12 @@ def test_starts_pi_with_strict_rpc_args_cwd_and_secret_env(tmp_path: Path):
     assert env["PI_API_KEY"] == "super-secret-key"
     assert env["PI_MODEL"] == "test-model"
     assert "http_proxy" not in {key.lower() for key in env}
+    assert process.stdin.close_requested is False
+    assert process.terminated is False
+    assert process.waited is False
+
+    client.close()
+
     assert process.stdin.close_requested is True
     assert process.terminated is True
     assert process.waited is True
@@ -145,11 +193,105 @@ def test_initializes_then_sends_prompt_and_parses_assistant_final(tmp_path: Path
     }
 
 
+def test_json_rpc_notifications_are_ignored_until_matching_response(tmp_path: Path):
+    process = FakeProcess(
+        [
+            rpc_notification(),
+            rpc_result(1, {"session": "ready"}),
+            json.dumps({"jsonrpc": "2.0", "id": None, "method": "$/progress"}) + "\n",
+            rpc_result(2, {"final": "after notification"}),
+        ]
+    )
+
+    result = PiRpcClient(
+        make_settings(tmp_path), process_factory=FakeFactory(process)
+    ).generate("hi")
+
+    assert result == "after notification"
+
+
+def test_stderr_is_drained_while_stdout_response_is_read(tmp_path: Path):
+    process = FakeProcess(
+        [rpc_result(1, {"ok": True}), rpc_result(2, {"final": "hi"})],
+        stderr_lines=["progress 1\n", "progress 2\n"],
+    )
+    client = PiRpcClient(make_settings(tmp_path), process_factory=FakeFactory(process))
+
+    assert client.generate("hello") == "hi"
+
+    client.close()
+    assert process.stderr.closed is True
+
+
+def test_reuses_initialized_process_across_generate_calls(tmp_path: Path):
+    process = FakeProcess(
+        [
+            rpc_result(1, {"ok": True}),
+            rpc_result(2, {"final": "one"}),
+            rpc_result(3, {"final": "two"}),
+        ]
+    )
+    factory = FakeFactory(process)
+    client = PiRpcClient(make_settings(tmp_path), process_factory=factory)
+
+    assert client.generate("first") == "one"
+    assert client.generate("second") == "two"
+
+    requests = [json.loads(line) for line in process.stdin.getvalue().splitlines()]
+    assert [request["method"] for request in requests] == ["initialize", "chat", "chat"]
+    assert len(factory.calls) == 1
+
+
+def test_close_is_idempotent(tmp_path: Path):
+    process = FakeProcess([rpc_result(1, {"ok": True}), rpc_result(2, {"final": "hi"})])
+    client = PiRpcClient(make_settings(tmp_path), process_factory=FakeFactory(process))
+
+    assert client.generate("hello") == "hi"
+    client.close()
+    client.close()
+
+    assert process.terminated is True
+    assert process.waited is True
+
+
+def test_eof_closes_process_and_next_generate_restarts(tmp_path: Path):
+    first = FakeProcess([rpc_result(1, {"ok": True})])
+    second = FakeProcess([rpc_result(3, {"ok": True}), rpc_result(4, {"final": "restarted"})])
+    factory = FakeFactory([first, second])
+    client = PiRpcClient(make_settings(tmp_path), process_factory=factory)
+
+    with pytest.raises(PiRuntimeError, match="closed stdout"):
+        client.generate("first")
+
+    assert first.terminated is True
+    assert first.waited is True
+    assert client.generate("second") == "restarted"
+    assert len(factory.calls) == 2
+
+
 def test_rejects_non_loopback_pi_base_url_without_starting_process(tmp_path: Path):
     factory = FakeFactory(FakeProcess())
     settings = make_settings(tmp_path, pi_base_url="https://api.example.test/v1")
 
     with pytest.raises(PiRuntimeError, match="local"):
+        PiRpcClient(settings, process_factory=factory).generate("hello")
+
+    assert factory.calls == []
+
+
+@pytest.mark.parametrize(
+    "pi_base_url",
+    [
+        "ftp://127.0.0.1/v1",
+        "http://localhost:11434/v1",
+        "http://user:pass@127.0.0.1:11434/v1",
+    ],
+)
+def test_rejects_unsafe_pi_base_url_forms(tmp_path: Path, pi_base_url: str):
+    factory = FakeFactory(FakeProcess())
+    settings = make_settings(tmp_path, pi_base_url=pi_base_url)
+
+    with pytest.raises(PiRuntimeError):
         PiRpcClient(settings, process_factory=factory).generate("hello")
 
     assert factory.calls == []
@@ -179,6 +321,19 @@ def test_timeout_is_wrapped_and_process_is_cleaned_up(tmp_path: Path):
 
     with pytest.raises(PiRuntimeError, match="timed out"):
         PiRpcClient(make_settings(tmp_path), process_factory=factory).generate("hello")
+
+    assert process.terminated is True
+    assert process.waited is True
+
+
+def test_real_blocking_read_timeout_closes_process_without_reuse(tmp_path: Path):
+    process = FakeProcess(stdout_blocks=True)
+    factory = FakeFactory(process)
+    settings = make_settings(tmp_path, pi_timeout_seconds=0.01)
+    client = PiRpcClient(settings, process_factory=factory)
+
+    with pytest.raises(PiRuntimeError, match="timed out"):
+        client.generate("hello")
 
     assert process.terminated is True
     assert process.waited is True
