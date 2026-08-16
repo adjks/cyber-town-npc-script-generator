@@ -25,9 +25,12 @@ var token_expires_at: float = 0.0
 var reconnect_delay: float = 1.0
 var reconnect_at: float = 0.0
 var active_batches: Dictionary = {}
+var delivered_reaction_ids: Dictionary = {}
 var reaction_connection_requested: bool = false
 var reaction_socket_connected: bool = false
 var _connection_task_running: bool = false
+var connection_generation: int = 0
+var request_generation: int = 0
 
 const TOKEN_REFRESH_MARGIN_SECONDS: float = 10.0
 const MAX_RECONNECT_DELAY_SECONDS: float = 16.0
@@ -50,6 +53,8 @@ func _ready() -> void:
 
 func _process(_delta: float) -> void:
 	if not reaction_connection_requested:
+		return
+	if _now_seconds() < reconnect_at:
 		return
 	if _reaction_token_needs_refresh():
 		_begin_reaction_connection(true)
@@ -118,6 +123,7 @@ func send_chat(npc_id: String, player_id: String, message: String) -> void:
 
 
 func start_reaction_stream(world_id: String = "") -> void:
+	connection_generation += 1
 	reaction_world = world_id if not world_id.is_empty() else Config.reaction_world_id()
 	reaction_connection_requested = true
 	reconnect_at = _now_seconds()
@@ -125,8 +131,13 @@ func start_reaction_stream(world_id: String = "") -> void:
 
 
 func stop_reaction_stream() -> void:
+	connection_generation += 1
+	request_generation += 1
 	reaction_connection_requested = false
 	active_batches.clear()
+	delivered_reaction_ids.clear()
+	reaction_token = ""
+	token_expires_at = 0.0
 	if reaction_socket != null:
 		reaction_socket.close()
 	reaction_socket = null
@@ -145,14 +156,28 @@ func _begin_reaction_connection(refresh_token: bool) -> void:
 	if _connection_task_running or not reaction_connection_requested:
 		return
 	_connection_task_running = true
+	request_generation += 1
+	var current_request := request_generation
+	var current_connection := connection_generation
+	var current_world := reaction_world
 	if refresh_token or _reaction_token_needs_refresh():
 		var token_ok := await _request_reaction_access()
+		if not _connection_request_is_current(current_request, current_connection, current_world):
+			reaction_token = ""
+			token_expires_at = 0.0
+			_connection_task_running = false
+			return
 		if not token_ok:
 			_connection_task_running = false
 			_schedule_reconnect()
 			return
 	_open_reaction_socket()
 	_connection_task_running = false
+
+
+func _connection_request_is_current(current_request: int, current_connection: int, current_world: String) -> bool:
+	return reaction_connection_requested and request_generation == current_request \
+		and connection_generation == current_connection and reaction_world == current_world
 
 
 func _request_reaction_access() -> bool:
@@ -194,6 +219,7 @@ func _open_reaction_socket() -> void:
 		_schedule_reconnect()
 		return
 	reconnect_delay = 1.0
+	reconnect_at = 0.0
 
 
 func _handle_reaction_packet(packet: PackedByteArray) -> void:
@@ -216,10 +242,7 @@ func _handle_reaction_packet(packet: PackedByteArray) -> void:
 		var reaction: Dictionary = event.get("reaction", {})
 		if reaction.is_empty():
 			return
-		if event_type == "reaction.fallback":
-			reaction_fallback.emit(reaction)
-		else:
-			reaction_ready.emit(reaction)
+		_emit_reaction_once(reaction, event_type == "reaction.fallback")
 
 
 func _schedule_reconnect() -> void:
@@ -239,16 +262,48 @@ func _recover_active_batches() -> void:
 	for batch_id in active_batches.keys():
 		var response: Dictionary = await get_reaction_batch(str(batch_id))
 		if not response.get("ok", false):
+			var response_status := int(response.get("status_code", 0))
+			if response_status == 404 or response_status == 410:
+				active_batches.erase(batch_id)
 			continue
 		var data: Dictionary = response.get("data", {})
+		var batch: Dictionary = data.get("batch", {})
 		for reaction_variant in data.get("reactions", []):
 			if not reaction_variant is Dictionary:
 				continue
 			var recovered: Dictionary = reaction_variant
-			if str(recovered.get("origin", "pi")) == "fallback":
-				reaction_fallback.emit(recovered)
-			else:
-				reaction_ready.emit(recovered)
+			if _reaction_is_expired(recovered):
+				continue
+			_emit_reaction_once(recovered, str(recovered.get("origin", "pi")) == "fallback")
+		var batch_status := str(batch.get("status", ""))
+		if batch_status == "completed" or batch_status == "failed" or _batch_is_expired(batch):
+			active_batches.erase(batch_id)
+
+
+func _emit_reaction_once(reaction: Dictionary, fallback: bool) -> void:
+	var reaction_id := str(reaction.get("reaction_id", ""))
+	if reaction_id.is_empty() or delivered_reaction_ids.has(reaction_id):
+		return
+	delivered_reaction_ids[reaction_id] = true
+	if fallback:
+		reaction_fallback.emit(reaction)
+	else:
+		reaction_ready.emit(reaction)
+
+
+func _reaction_is_expired(reaction: Dictionary) -> bool:
+	return _expiry_is_past(str(reaction.get("expires_at", "")))
+
+
+func _batch_is_expired(batch: Dictionary) -> bool:
+	return _expiry_is_past(str(batch.get("expires_at", "")))
+
+
+func _expiry_is_past(value: String) -> bool:
+	if value.is_empty():
+		return false
+	var expiry := Time.get_unix_time_from_datetime_string(value)
+	return expiry > 0 and expiry <= _now_seconds()
 
 
 func _token_expiry(token: String, expires_at_text: String) -> float:
@@ -339,6 +394,7 @@ func _parse_response(result_code: int, http_status: int, response_body: PackedBy
 	if result_code != HTTPRequest.RESULT_SUCCESS:
 		return {
 			"ok": false,
+			"status_code": http_status,
 			"error": "Backend unavailable (Godot HTTP result %s, status %s)" % [
 				result_code,
 				http_status,
@@ -351,9 +407,9 @@ func _parse_response(result_code: int, http_status: int, response_body: PackedBy
 		return {"ok": false, "error": "Invalid backend response"}
 
 	if http_status < 200 or http_status >= 300:
-		return {"ok": false, "error": _extract_error(parsed)}
+		return {"ok": false, "status_code": http_status, "error": _extract_error(parsed)}
 
-	return {"ok": true, "data": parsed}
+	return {"ok": true, "status_code": http_status, "data": parsed}
 
 
 func _extract_error(payload: Variant) -> String:

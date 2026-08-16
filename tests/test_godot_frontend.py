@@ -91,6 +91,32 @@ def test_reaction_client_reconnects_with_backoff_refresh_and_batch_recovery():
     assert "active_batches" in client
 
 
+def test_reaction_client_gates_retry_until_backoff_deadline_and_request_failure_is_not_per_frame():
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "_now_seconds() < reconnect_at" in client
+    assert "_schedule_reconnect()" in client
+    assert "reconnect_delay = 1.0" in client
+
+
+def test_reaction_recovery_deduplicates_ids_and_cleans_terminal_or_expired_batches():
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "delivered_reaction_ids" in client
+    assert "reaction_id" in client
+    assert "completed" in client
+    assert "failed" in client
+    assert "404" in client or "410" in client
+
+
+def test_reaction_connection_generation_invalidates_stop_race_after_await():
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "connection_generation" in client
+    assert "request_generation" in client
+    assert "reaction_connection_requested" in client
+
+
 def test_main_routes_reactions_to_matching_npc_controller():
     main = (GODOT_ROOT / "scripts/main/main.gd").read_text(encoding="utf-8")
 
