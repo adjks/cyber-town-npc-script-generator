@@ -1,10 +1,14 @@
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.memory.curator import RuleBasedMemoryCurator
-from backend.memory.phase2_models import NPCObservation
+from backend.memory.phase2_models import AtomCandidate, NPCObservation
 from backend.memory.processor import MemoryProcessor
 from backend.memory.store import MemoryStore
 from backend.memory.vector_store import HashEmbeddingProvider, VectorMemoryStore
+from backend.runtime.retriever import retrieve_evidence
 
 
 def _observation(text: str) -> NPCObservation:
@@ -164,6 +168,115 @@ def test_processor_indexes_atom_and_updates_npc_scene(tmp_path: Path):
         )
     finally:
         vector_store.close()
+
+
+def test_processor_indexes_full_atom_metadata_for_retrieval(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    event, observation, job = store.record_observation(
+        world_id="world-a",
+        npc_id="SV001",
+        event_type="dialogue_turn",
+        location_id="kiosk",
+        acquisition_mode="heard",
+        source_actor_id="player-a",
+        perceived_content="Mira said the east bridge closes during neon storms.",
+        confidence=0.8,
+        emotion={"curiosity": 0.2},
+    )
+
+    class FullMetadataCurator:
+        def curate(self, observation: NPCObservation):
+            return [
+                AtomCandidate(
+                    memory_type="belief",
+                    content=observation.perceived_content,
+                    subject_id="bridge-east",
+                    predicate="closes_during",
+                    object_id="neon-storms",
+                    epistemic_status="heard",
+                    source_actor_id=observation.source_actor_id,
+                    confidence=observation.confidence,
+                    importance=0.65,
+                    emotional_valence=-0.2,
+                    emotion=observation.emotion,
+                    visibility_scope="private_memory",
+                    dedupe_key="belief:bridge-east-closes-during-neon-storms",
+                )
+            ]
+
+    class SearchableVectorStore:
+        def __init__(self):
+            self.records = []
+            self.calls = []
+
+        def upsert_phase2_record(self, **kwargs):
+            self.records.append(dict(kwargs))
+
+        def search_memories(self, *, world_id, npc_id, query, allowed_scopes, limit):
+            self.calls.append(
+                {
+                    "world_id": world_id,
+                    "npc_id": npc_id,
+                    "allowed_scopes": allowed_scopes,
+                    "limit": limit,
+                }
+            )
+            return [
+                dict(record)
+                for record in self.records
+                if record["world_id"] == world_id
+                and record["npc_id"] == npc_id
+                and record["visibility_scope"] in allowed_scopes
+                and record["lifecycle_status"] == "active"
+            ][:limit]
+
+    vector_store = SearchableVectorStore()
+    processor = MemoryProcessor(store, vector_store, FullMetadataCurator())
+
+    assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:00:00Z") == 1
+    atom = store.list_active_atoms("world-a", "SV001")[0]
+    result = retrieve_evidence(
+        message="bridge storms",
+        player_id="player-a",
+        world_id="world-a",
+        npc_id="SV001",
+        public_lore=[],
+        route={"slot": "small_talk"},
+        memory_store=store,
+        vector_store=vector_store,
+    )
+
+    retrieved = result["evidence"]["long_memory"][0]
+    assert store.get_job(job.job_id).status == "completed"
+    assert retrieved["memory_id"] == atom.memory_id
+    assert retrieved["record_kind"] == "atom"
+    assert retrieved["memory_type"] == "belief"
+    assert retrieved["epistemic_status"] == "heard"
+    assert retrieved["source_event_id"] == event.event_id
+    assert retrieved["source_observation_id"] == observation.observation_id
+    assert retrieved["source_actor_id"] == "player-a"
+    assert retrieved["subject_id"] == "bridge-east"
+    assert retrieved["predicate"] == "closes_during"
+    assert retrieved["object_id"] == "neon-storms"
+    assert retrieved["confidence"] == 0.8
+    assert retrieved["importance"] == 0.65
+    assert retrieved["emotional_valence"] == -0.2
+    assert retrieved["emotion"] == {"curiosity": 0.2}
+    assert retrieved["visibility_scope"] == "private_memory"
+    assert retrieved["lifecycle_status"] == "active"
+    assert retrieved["version"] == 1
+    assert retrieved["dedupe_key"] == "belief:bridge-east-closes-during-neon-storms"
+    assert retrieved["valid_from"] == atom.valid_from
+    assert retrieved["valid_to"] == atom.valid_to
+    assert retrieved["created_at"] == atom.created_at
+    assert retrieved["updated_at"] == atom.updated_at
+    assert result["audit"]["record_kind_counts"] == {"atom": 1}
+    assert vector_store.calls[0]["world_id"] == "world-a"
+    assert vector_store.calls[0]["npc_id"] == "SV001"
+    assert vector_store.calls[0]["allowed_scopes"] == {
+        "private_memory",
+        "public_knowledge",
+    }
 
 
 def test_processor_closes_scene_on_location_change_and_indexes_closed_scene(

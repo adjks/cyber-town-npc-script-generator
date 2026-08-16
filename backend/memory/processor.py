@@ -118,6 +118,19 @@ class MemoryProcessor:
             importance=atom.importance,
             lifecycle_status=atom.lifecycle_status,
             source_event_id=atom.source_event_id,
+            source_observation_id=atom.source_observation_id,
+            source_actor_id=atom.source_actor_id,
+            subject_id=atom.subject_id,
+            predicate=atom.predicate,
+            object_id=atom.object_id,
+            emotional_valence=atom.emotional_valence,
+            emotion=atom.emotion,
+            dedupe_key=atom.dedupe_key,
+            valid_from=atom.valid_from,
+            valid_to=atom.valid_to,
+            created_at=atom.created_at,
+            updated_at=atom.updated_at,
+            version=atom.version,
         )
 
     def _index_scene(self, scene: PerspectiveScene, *, indexed_at: str) -> None:
@@ -134,6 +147,9 @@ class MemoryProcessor:
             importance=0.5,
             lifecycle_status="active",
             source_event_id=None,
+            created_at=scene.created_at,
+            updated_at=scene.updated_at,
+            version=1,
         )
         self.memory_store.mark_scene_indexed(scene.scene_id, indexed_at)
 

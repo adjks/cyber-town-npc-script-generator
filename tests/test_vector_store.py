@@ -214,6 +214,19 @@ def test_vector_store_indexes_phase2_record_payload(tmp_path: Path):
             importance=0.4,
             lifecycle_status="active",
             source_event_id="event-1",
+            source_observation_id="obs-1",
+            source_actor_id="player-a",
+            subject_id="bridge-east",
+            predicate="closes_during",
+            object_id="neon-storms",
+            emotional_valence=-0.2,
+            emotion={"curiosity": 0.2},
+            dedupe_key="episodic:bridge-storms",
+            valid_from="2026-08-16T00:00:00+00:00",
+            valid_to=None,
+            created_at="2026-08-16T00:00:01+00:00",
+            updated_at="2026-08-16T00:00:02+00:00",
+            version=2,
         )
 
         results = store.search_memories(
@@ -228,5 +241,18 @@ def test_vector_store_indexes_phase2_record_payload(tmp_path: Path):
         assert results[0]["memory_type"] == "episodic"
         assert results[0]["importance"] == 0.4
         assert results[0]["source_event_id"] == "event-1"
+        assert results[0]["source_observation_id"] == "obs-1"
+        assert results[0]["source_actor_id"] == "player-a"
+        assert results[0]["subject_id"] == "bridge-east"
+        assert results[0]["predicate"] == "closes_during"
+        assert results[0]["object_id"] == "neon-storms"
+        assert results[0]["emotional_valence"] == -0.2
+        assert results[0]["emotion"] == {"curiosity": 0.2}
+        assert results[0]["dedupe_key"] == "episodic:bridge-storms"
+        assert results[0]["valid_from"] == "2026-08-16T00:00:00+00:00"
+        assert results[0]["valid_to"] is None
+        assert results[0]["created_at"] == "2026-08-16T00:00:01+00:00"
+        assert results[0]["updated_at"] == "2026-08-16T00:00:02+00:00"
+        assert results[0]["version"] == 2
     finally:
         store.close()
