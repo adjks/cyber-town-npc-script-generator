@@ -82,6 +82,7 @@ def test_phase2_models_accept_valid_records_and_reject_invalid_values():
     assert observation.emotion == {}
     assert job.status == "pending"
     assert job.attempt_count == 0
+    assert job.claimed_at is None
     assert atom.lifecycle_status == "active"
     assert atom.version == 1
     assert atom.visibility_scope == "private_memory"
@@ -178,6 +179,23 @@ def _record_sample_observation(store: MemoryStore, *, npc_id: str = "SV001"):
         source_turn_id="turn-1",
         raw_message_ids=["msg-1"],
     )
+
+
+def _make_job_available(store: MemoryStore, job_id: str) -> None:
+    with store._connect() as connection:
+        connection.execute(
+            """
+            UPDATE memory_processing_jobs
+            SET available_at = ?, created_at = ?, updated_at = ?
+            WHERE job_id = ?
+            """,
+            (
+                "2026-08-16T00:00:00+00:00",
+                "2026-08-16T00:00:00+00:00",
+                "2026-08-16T00:00:00+00:00",
+                job_id,
+            ),
+        )
 
 
 def test_record_observation_enqueues_scoped_job(tmp_path: Path):
@@ -299,6 +317,7 @@ def test_claim_next_job_claims_oldest_available_once_and_skips_future_jobs(
 def test_claim_next_job_does_not_claim_later_same_day_job(tmp_path: Path):
     store = MemoryStore(tmp_path / "town.db", short_limit=10)
     _, _, job = _record_sample_observation(store)
+    _make_job_available(store, job.job_id)
 
     with store._connect() as connection:
         connection.execute(
@@ -324,6 +343,7 @@ def test_claim_next_job_claims_legacy_z_available_at_at_exact_time(
 ):
     store = MemoryStore(tmp_path / "town.db", short_limit=10)
     _, _, job = _record_sample_observation(store)
+    _make_job_available(store, job.job_id)
 
     with store._connect() as connection:
         connection.execute(
@@ -347,6 +367,66 @@ def test_claim_next_job_claims_legacy_z_available_at_at_exact_time(
     assert claimed.available_at == "2026-08-16T00:00:00+00:00"
     assert claimed.created_at == "2026-08-15T23:59:59+00:00"
     assert store.get_job(job.job_id).status == "processing"
+
+
+def test_claim_next_job_sets_claimed_at_and_skips_active_processing_job(
+    tmp_path: Path,
+):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    _, _, job = _record_sample_observation(store)
+    _make_job_available(store, job.job_id)
+
+    claimed = store.claim_next_job(
+        "2026-08-16T00:00:00+00:00", lease_seconds=60
+    )
+
+    assert claimed is not None
+    assert claimed.job_id == job.job_id
+    assert claimed.status == "processing"
+    assert claimed.claimed_at == "2026-08-16T00:00:00+00:00"
+    assert store.claim_next_job(
+        "2026-08-16T00:00:30+00:00", lease_seconds=60
+    ) is None
+    assert store.get_job(job.job_id).claimed_at == "2026-08-16T00:00:00+00:00"
+
+
+def test_claim_next_job_recovers_expired_processing_job_after_lease(
+    tmp_path: Path,
+):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    _, _, job = _record_sample_observation(store)
+    _make_job_available(store, job.job_id)
+    assert store.claim_next_job(
+        "2026-08-16T00:00:00+00:00", lease_seconds=60
+    ) is not None
+
+    early = store.claim_next_job("2026-08-16T00:00:59+00:00", lease_seconds=60)
+    recovered = store.claim_next_job(
+        "2026-08-16T00:01:00+00:00", lease_seconds=60
+    )
+
+    assert early is None
+    assert recovered is not None
+    assert recovered.job_id == job.job_id
+    assert recovered.status == "processing"
+    assert recovered.claimed_at == "2026-08-16T00:01:00+00:00"
+    assert store.get_job(job.job_id).attempt_count == 0
+
+
+def test_stale_worker_cannot_complete_reclaimed_job(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    _, _, job = _record_sample_observation(store)
+    _make_job_available(store, job.job_id)
+    first = store.claim_next_job("2026-08-16T00:00:00+00:00", lease_seconds=60)
+    second = store.claim_next_job("2026-08-16T00:01:00+00:00", lease_seconds=60)
+
+    assert first is not None
+    assert second is not None
+    assert second.job_id == job.job_id
+    assert store.complete_job(job.job_id, claimed_at=first.claimed_at) is False
+    assert store.get_job(job.job_id).status == "processing"
+    assert store.complete_job(job.job_id, claimed_at=second.claimed_at) is True
+    assert store.get_job(job.job_id).status == "completed"
 
 
 def test_complete_job_marks_processing_job_completed(tmp_path: Path):

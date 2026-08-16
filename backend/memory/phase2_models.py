@@ -66,6 +66,7 @@ class MemoryProcessingJob(BaseModel):
     status: JobStatus = "pending"
     attempt_count: int = Field(default=0, ge=0)
     available_at: str
+    claimed_at: str | None = None
     last_error: str | None = None
     created_at: str
     updated_at: str

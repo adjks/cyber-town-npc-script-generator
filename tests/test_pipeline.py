@@ -216,7 +216,10 @@ def test_pipeline_continues_allowed_chat_when_vector_retrieval_fails():
 
     assert response.reply == "Hey there."
     assert response.evidence.long_memory == []
-    assert response.audit["retrieval"]["long_memory_error"] == "vector retrieval unavailable"
+    assert response.audit["retrieval"]["long_memory_error"] == {
+        "code": "long_memory_unavailable",
+        "type": "RuntimeError",
+    }
     assert len(agent.calls) == 1
 
 
@@ -264,26 +267,37 @@ def test_pipeline_refuses_guardrail_and_skips_agent():
 
 def test_pipeline_continues_when_scene_blackboard_read_fails():
     pipeline, memory, _, _, agent = build_pipeline()
-    memory.scene_blackboard_read_error = RuntimeError("blackboard read unavailable")
+    memory.scene_blackboard_read_error = RuntimeError(
+        "blackboard read unavailable secret=sk-test db=C:/prod/app.db"
+    )
 
     response = pipeline.chat("SV002", "P1", "hello")
 
     assert response.reply == "Hey there."
     assert agent.calls[0]["scene_blackboard"] is None
-    assert response.audit["scene_blackboard_error"] == "blackboard read unavailable"
+    assert response.audit["scene_blackboard_error"] == {
+        "code": "scene_blackboard_unavailable",
+        "type": "RuntimeError",
+    }
+    assert "sk-test" not in str(response.audit)
+    assert "C:/prod/app.db" not in str(response.audit)
 
 
 def test_pipeline_continues_when_scene_blackboard_write_fails():
     pipeline, memory, _, _, _ = build_pipeline()
 
     def fail_save(*args):
-        raise RuntimeError("blackboard write unavailable")
+        raise RuntimeError("blackboard write unavailable secret=sk-test")
 
     memory.save_scene_blackboard = fail_save
     response = pipeline.chat("SV002", "P1", "hello")
 
     assert response.reply == "Hey there."
-    assert response.audit["scene_blackboard_error"] == "blackboard write unavailable"
+    assert response.audit["scene_blackboard_error"] == {
+        "code": "scene_blackboard_unavailable",
+        "type": "RuntimeError",
+    }
+    assert "sk-test" not in str(response.audit)
 
 
 def test_pipeline_writes_optional_logs():
@@ -300,6 +314,23 @@ def test_pipeline_writes_optional_logs():
     ]
     assert audit_logger.calls[0]["slot"] == response.slot
     assert audit_logger.calls[0]["audit"]["filter_allowed"] is True
+
+
+def test_pipeline_server_audit_log_keeps_sanitized_error_diagnostics():
+    audit_logger = FakeAuditLogger()
+    pipeline, memory, _, _, _ = build_pipeline(audit_logger=audit_logger)
+    memory.scene_blackboard_read_error = RuntimeError("blackboard db=C:/prod/app.db")
+
+    response = pipeline.chat("SV002", "P1", "hello")
+
+    assert response.audit["scene_blackboard_error"] == {
+        "code": "scene_blackboard_unavailable",
+        "type": "RuntimeError",
+    }
+    assert audit_logger.calls[0]["audit"]["scene_blackboard_error"] == {
+        "code": "scene_blackboard_unavailable",
+        "type": "RuntimeError",
+    }
 
 
 def test_pipeline_phase_two_enqueues_event_instead_of_legacy_memory():
@@ -332,11 +363,18 @@ def test_pipeline_phase_two_enqueues_event_instead_of_legacy_memory():
 
 def test_pipeline_phase_two_audits_observation_errors_without_changing_reply():
     pipeline, memory, vector, _, _ = build_pipeline(memory_phase2_enabled=True)
-    memory.record_observation_error = RuntimeError("sqlite locked")
+    memory.record_observation_error = RuntimeError(
+        "sqlite locked secret=sk-test db=C:/prod/app.db"
+    )
 
     response = pipeline.chat("SV002", "P1", "hello")
 
     assert response.reply == "Hey there."
-    assert response.audit["memory_event_error"] == "sqlite locked"
+    assert response.audit["memory_event_error"] == {
+        "code": "memory_event_unavailable",
+        "type": "RuntimeError",
+    }
+    assert "sk-test" not in str(response.audit)
+    assert "C:/prod/app.db" not in str(response.audit)
     assert memory.long_memories == []
     assert vector.upserts == []

@@ -26,6 +26,7 @@ CONFIG_ENV_VARS = (
     "PI_AGENT_DIR",
     "MEMORY_PHASE2_ENABLED",
     "MEMORY_WORKER_MAX_JOBS",
+    "MEMORY_WORKER_LEASE_SECONDS",
 )
 
 
@@ -47,6 +48,7 @@ def test_settings_plan_defaults(tmp_path: Path):
     assert settings.status_refresh_seconds == 30
     assert settings.memory_phase2_enabled is False
     assert settings.memory_worker_max_jobs == 4
+    assert settings.memory_worker_lease_seconds == 300
 
 
 def test_settings_defaults_to_local_pi_agent(tmp_path: Path):
@@ -110,10 +112,20 @@ def test_backend_env_example_pi_fields_parse_to_local_settings(monkeypatch):
     assert example["PI_AGENT_DIR"] == "pi_agent"
     assert example["MEMORY_PHASE2_ENABLED"] == "false"
     assert example["MEMORY_WORKER_MAX_JOBS"] == "4"
+    assert example["MEMORY_WORKER_LEASE_SECONDS"] == "300"
     assert "Phase 2 记忆" in env_example_text
     assert settings.pi_agent_dir == backend_dir / "pi_agent"
     assert settings.pi_command == str(expected_command)
     assert settings.pi_base_url == "http://127.0.0.1:11434/v1"
+    assert settings.memory_worker_lease_seconds == 300
+
+
+def test_settings_reads_memory_worker_lease_env(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("MEMORY_WORKER_LEASE_SECONDS", "120")
+
+    settings = Settings(backend_dir=tmp_path)
+
+    assert settings.memory_worker_lease_seconds == 120
 
 
 def test_settings_rejects_pi_agent_dir_outside_local_project(monkeypatch, tmp_path: Path):

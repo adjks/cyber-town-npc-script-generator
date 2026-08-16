@@ -55,7 +55,10 @@ class NPCService:
         )
         self.relationship_manager = RelationshipManager(self.memory_store)
         self.memory_processor = MemoryProcessor(
-            self.memory_store, self.vector_store, RuleBasedMemoryCurator()
+            self.memory_store,
+            self.vector_store,
+            RuleBasedMemoryCurator(),
+            processing_lease_seconds=settings.memory_worker_lease_seconds,
         )
         self._agent_runtime = agent_runtime
         self._pi_client = None

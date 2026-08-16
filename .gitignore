@@ -201,7 +201,12 @@ backend/pi_agent/node_modules/
 frontend/godot/.godot/
 pytest-cache-files-*/
 pytest-temp-local*/
+.review_tmp/
+.pytest-final-verify/
 .pytest-cache-*/
+.pytest-temp/
+.pytest-temp*/
+.pytest-tmp/
 .pytest-tmp-*/
 
 # Ruff stuff:

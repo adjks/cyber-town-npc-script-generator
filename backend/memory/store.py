@@ -4,7 +4,7 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -360,12 +360,28 @@ class MemoryStore:
             return None
         return self._row_to_job(row)
 
-    def claim_next_job(self, now: str) -> MemoryProcessingJob | None:
+    def claim_next_job(
+        self, now: str, *, lease_seconds: int = 300
+    ) -> MemoryProcessingJob | None:
         claim_time = self._normalize_utc_timestamp(now)
+        lease_expired_before = (
+            datetime.fromisoformat(claim_time) - timedelta(seconds=lease_seconds)
+        ).isoformat()
         updated_at = self._utc_now()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             self._normalize_legacy_job_timestamps(connection)
+            connection.execute(
+                """
+                UPDATE memory_processing_jobs
+                SET status = 'retryable',
+                    available_at = ?,
+                    updated_at = ?
+                WHERE status = 'processing'
+                  AND COALESCE(claimed_at, updated_at) <= ?
+                """,
+                (claim_time, updated_at, lease_expired_before),
+            )
             row = connection.execute(
                 """
                 SELECT job_id
@@ -383,31 +399,43 @@ class MemoryStore:
                 """
                 UPDATE memory_processing_jobs
                 SET status = 'processing',
+                    claimed_at = ?,
+                    last_error = NULL,
                     updated_at = ?
                 WHERE job_id = ?
                   AND status IN ('pending', 'retryable')
                 RETURNING *
                 """,
-                (updated_at, row["job_id"]),
+                (claim_time, updated_at, row["job_id"]),
             ).fetchone()
 
         if claimed is None:
             return None
         return self._row_to_job(claimed)
 
-    def complete_job(self, job_id: str) -> bool:
+    def complete_job(self, job_id: str, *, claimed_at: str | None = None) -> bool:
         updated_at = self._utc_now()
+        normalized_claim = (
+            self._normalize_utc_timestamp(claimed_at) if claimed_at is not None else None
+        )
+        lease_clause = "AND claimed_at = ?" if normalized_claim is not None else ""
+        params = (
+            [updated_at, job_id, normalized_claim]
+            if normalized_claim is not None
+            else [updated_at, job_id]
+        )
         with self._connect() as connection:
             cursor = connection.execute(
-                """
+                f"""
                 UPDATE memory_processing_jobs
                 SET status = 'completed',
                     last_error = NULL,
                     updated_at = ?
                 WHERE job_id = ?
                   AND status = 'processing'
+                  {lease_clause}
                 """,
-                (updated_at, job_id),
+                params,
             )
             return cursor.rowcount == 1
 
@@ -418,12 +446,20 @@ class MemoryStore:
         available_at: str,
         *,
         max_attempts: int = 3,
+        claimed_at: str | None = None,
     ) -> bool:
         retry_at = self._normalize_utc_timestamp(available_at)
         updated_at = self._utc_now()
+        normalized_claim = (
+            self._normalize_utc_timestamp(claimed_at) if claimed_at is not None else None
+        )
+        lease_clause = "AND claimed_at = ?" if normalized_claim is not None else ""
+        params: list[object] = [max_attempts, error, retry_at, updated_at, job_id]
+        if normalized_claim is not None:
+            params.append(normalized_claim)
         with self._connect() as connection:
             cursor = connection.execute(
-                """
+                f"""
                 UPDATE memory_processing_jobs
                 SET attempt_count = attempt_count + 1,
                     status = CASE
@@ -432,11 +468,13 @@ class MemoryStore:
                     END,
                     last_error = ?,
                     available_at = ?,
+                    claimed_at = NULL,
                     updated_at = ?
                 WHERE job_id = ?
                   AND status = 'processing'
+                  {lease_clause}
                 """,
-                (max_attempts, error, retry_at, updated_at, job_id),
+                params,
             )
             return cursor.rowcount == 1
 
@@ -792,10 +830,17 @@ class MemoryStore:
                     THEN substr(updated_at, 1, length(updated_at) - 1)
                         || '+00:00'
                     ELSE updated_at
+                END,
+                claimed_at = CASE
+                    WHEN claimed_at LIKE '%Z'
+                    THEN substr(claimed_at, 1, length(claimed_at) - 1)
+                        || '+00:00'
+                    ELSE claimed_at
                 END
             WHERE available_at LIKE '%Z'
                OR created_at LIKE '%Z'
                OR updated_at LIKE '%Z'
+               OR claimed_at LIKE '%Z'
             """
         )
 
@@ -808,6 +853,14 @@ class MemoryStore:
         if "vector_indexed_at" not in scene_columns:
             connection.execute(
                 "ALTER TABLE perspective_scenes ADD COLUMN vector_indexed_at TEXT"
+            )
+        job_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(memory_processing_jobs)")
+        }
+        if "claimed_at" not in job_columns:
+            connection.execute(
+                "ALTER TABLE memory_processing_jobs ADD COLUMN claimed_at TEXT"
             )
 
     @staticmethod
@@ -900,6 +953,7 @@ class MemoryStore:
             status=row["status"],
             attempt_count=row["attempt_count"],
             available_at=row["available_at"],
+            claimed_at=row["claimed_at"],
             last_error=row["last_error"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],

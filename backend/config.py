@@ -79,6 +79,7 @@ class Settings:
     pi_agent_dir: Optional[Path] = None
     memory_phase2_enabled: Optional[bool] = None
     memory_worker_max_jobs: Optional[int] = None
+    memory_worker_lease_seconds: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.backend_dir = Path(self.backend_dir)
@@ -136,6 +137,10 @@ class Settings:
         if self.memory_worker_max_jobs is None:
             self.memory_worker_max_jobs = int(
                 _env_or_default("MEMORY_WORKER_MAX_JOBS", "4")
+            )
+        if self.memory_worker_lease_seconds is None:
+            self.memory_worker_lease_seconds = int(
+                _env_or_default("MEMORY_WORKER_LEASE_SECONDS", "300")
             )
 
     @property

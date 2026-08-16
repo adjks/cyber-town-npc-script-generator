@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from backend.memory.models import SceneBlackboard
@@ -9,6 +10,8 @@ from backend.runtime.filters import precheck_guardrails
 from backend.runtime.retriever import retrieve_evidence
 from backend.runtime.router import route_message
 from backend.runtime.safety import build_refusal
+
+logger = logging.getLogger(__name__)
 
 
 class DialoguePipeline:
@@ -39,7 +42,14 @@ class DialoguePipeline:
             scene_blackboard = self.memory_store.get_scene_blackboard(world_id, npc_id)
         except Exception as exc:
             scene_blackboard = None
-            scene_blackboard_error = str(exc)
+            logger.exception(
+                "Scene blackboard read failed: world_id=%s npc_id=%s",
+                world_id,
+                npc_id,
+            )
+            scene_blackboard_error = _safe_error(
+                "scene_blackboard_unavailable", exc
+            )
 
         npc_model = self.registry.get_npc(npc_id)
         npc = npc_model.model_dump()
@@ -132,7 +142,12 @@ class DialoguePipeline:
                     "enqueued": True,
                 }
             except Exception as exc:
-                memory_event_error = str(exc)
+                logger.exception(
+                    "Memory phase two observation enqueue failed: world_id=%s npc_id=%s",
+                    world_id,
+                    npc_id,
+                )
+                memory_event_error = _safe_error("memory_event_unavailable", exc)
         else:
             memory_id = self.memory_store.add_long_memory(
                 player_id, npc_id, memory_text, emotion
@@ -164,7 +179,15 @@ class DialoguePipeline:
                 world_id, npc_id, next_scene_blackboard
             )
         except Exception as exc:
-            scene_blackboard_error = _combine_errors(scene_blackboard_error, str(exc))
+            logger.exception(
+                "Scene blackboard write failed: world_id=%s npc_id=%s",
+                world_id,
+                npc_id,
+            )
+            scene_blackboard_error = _combine_errors(
+                scene_blackboard_error,
+                _safe_error("scene_blackboard_unavailable", exc),
+            )
 
         knowledge_boundary = evidence_result["audit"].get("knowledge_boundary")
         if denied:
@@ -220,5 +243,11 @@ def _registry_value(registry: Any, name: str) -> Any:
     return value
 
 
-def _combine_errors(existing: str | None, error: str) -> str:
-    return error if existing is None else f"{existing}; {error}"
+def _safe_error(code: str, exc: Exception) -> dict[str, str]:
+    return {"code": code, "type": type(exc).__name__}
+
+
+def _combine_errors(
+    existing: dict[str, str] | None, error: dict[str, str]
+) -> dict[str, str]:
+    return error if existing is None else existing

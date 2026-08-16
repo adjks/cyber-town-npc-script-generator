@@ -155,7 +155,7 @@ def test_retriever_preserves_phase_two_payload_metadata_and_counts_record_kinds(
 
 def test_retriever_audits_modern_vector_search_errors_after_scoped_call():
     vector_store = CapturingVectorStore(
-        records=[], error=RuntimeError("scoped vector down")
+        records=[], error=RuntimeError("scoped vector down secret=sk-test db=C:/prod/app.db")
     )
 
     result = retrieve_evidence(
@@ -177,7 +177,12 @@ def test_retriever_audits_modern_vector_search_errors_after_scoped_call():
         "limit": 5,
     }
     assert result["evidence"]["long_memory"] == []
-    assert result["audit"]["long_memory_error"] == "scoped vector down"
+    assert result["audit"]["long_memory_error"] == {
+        "code": "long_memory_unavailable",
+        "type": "RuntimeError",
+    }
+    assert "sk-test" not in str(result["audit"])
+    assert "C:/prod/app.db" not in str(result["audit"])
     assert result["audit"]["knowledge_boundary"] == {
         "enforced": True,
         "world_id": "world-a",
@@ -329,13 +334,17 @@ def test_retriever_captures_short_memory_errors_in_audit():
         npc_id="SV002",
         public_lore=[],
         route={"slot": "festival_info", "must": None, "forbid": None},
-        memory_store=FakeMemoryStore(error=RuntimeError("short down")),
+        memory_store=FakeMemoryStore(error=RuntimeError("short down secret=sk-test")),
         vector_store=FakeVectorStore(records=[]),
     )
 
     assert result["evidence"]["short_memory"] == []
     assert result["evidence"]["long_memory"] == []
-    assert "short down" in result["audit"]["short_memory_error"]
+    assert result["audit"]["short_memory_error"] == {
+        "code": "short_memory_unavailable",
+        "type": "RuntimeError",
+    }
+    assert "sk-test" not in str(result["audit"])
     assert result["flags"]["insufficient"] is True
 
 
@@ -347,11 +356,15 @@ def test_retriever_audits_legacy_vector_search_errors_and_returns_no_long_memory
         public_lore=[],
         route={"slot": "festival_info", "must": None, "forbid": None},
         memory_store=FakeMemoryStore(records=[]),
-        vector_store=FakeVectorStore(error=RuntimeError("vector down")),
+        vector_store=FakeVectorStore(error=RuntimeError("vector down db=C:/prod/app.db")),
     )
 
     assert result["evidence"]["long_memory"] == []
-    assert result["audit"]["long_memory_error"] == "vector down"
+    assert result["audit"]["long_memory_error"] == {
+        "code": "long_memory_unavailable",
+        "type": "RuntimeError",
+    }
+    assert "C:/prod/app.db" not in str(result["audit"])
     assert result["flags"]["insufficient"] is True
 
 
@@ -370,7 +383,10 @@ def test_retriever_keeps_long_memory_when_short_memory_backend_fails():
 
     assert result["evidence"]["short_memory"] == []
     assert len(result["evidence"]["long_memory"]) == 1
-    assert "short down" in result["audit"]["short_memory_error"]
+    assert result["audit"]["short_memory_error"] == {
+        "code": "short_memory_unavailable",
+        "type": "RuntimeError",
+    }
     assert "long_memory_error" not in result["audit"]
     assert result["flags"]["insufficient"] is False
 

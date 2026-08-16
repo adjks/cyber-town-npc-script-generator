@@ -26,6 +26,7 @@ class MemoryProcessor:
         max_attempts: int = 3,
         retry_delay_seconds: int = 60,
         retry_backoff_cap_seconds: int = 3600,
+        processing_lease_seconds: int = 300,
     ):
         self.memory_store = memory_store
         self.vector_store = vector_store
@@ -33,6 +34,7 @@ class MemoryProcessor:
         self.max_attempts = max_attempts
         self.retry_delay_seconds = retry_delay_seconds
         self.retry_backoff_cap_seconds = retry_backoff_cap_seconds
+        self.processing_lease_seconds = processing_lease_seconds
 
     def drain_pending_jobs(
         self,
@@ -47,7 +49,9 @@ class MemoryProcessor:
                 self._index_unindexed_closed_scenes(indexed_at=claim_time)
             except Exception:
                 return processed
-            job = self.memory_store.claim_next_job(claim_time)
+            job = self.memory_store.claim_next_job(
+                claim_time, lease_seconds=self.processing_lease_seconds
+            )
             if job is None:
                 break
             processed += 1
@@ -60,6 +64,7 @@ class MemoryProcessor:
                     str(exc),
                     retry_at,
                     max_attempts=self.max_attempts,
+                    claimed_at=job.claimed_at,
                 )
         return processed
 
@@ -102,7 +107,7 @@ class MemoryProcessor:
         for scene in closed_scenes:
             self._index_scene(scene, indexed_at=now)
 
-        self.memory_store.complete_job(job.job_id)
+        self.memory_store.complete_job(job.job_id, claimed_at=job.claimed_at)
 
     def _index_atom(self, atom: MemoryAtom) -> None:
         self.vector_store.upsert_phase2_record(
