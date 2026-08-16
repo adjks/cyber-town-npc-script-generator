@@ -74,31 +74,34 @@ class PiRpcClient:
         self._process: Any | None = None
         self._stderr_drain: _StderrDrain | None = None
         self._initialized = False
+        self._lock = threading.RLock()
 
     def generate(self, prompt: str) -> str:
-        try:
-            process = self._ensure_process()
-            result = self._request(
-                process,
-                "chat",
-                {"messages": [{"role": "user", "content": prompt}]},
-            )
-            return self._extract_final_text(result)
-        except PiRuntimeError:
-            self.close()
-            raise
-        except TimeoutError as exc:
-            self.close()
-            raise PiRuntimeError("Pi RPC request timed out") from exc
-        except Exception as exc:
-            self.close()
-            raise PiRuntimeError(self._redact(f"Pi RPC failed: {exc}")) from exc
+        with self._lock:
+            try:
+                process = self._ensure_process()
+                result = self._request(
+                    process,
+                    "chat",
+                    {"messages": [{"role": "user", "content": prompt}]},
+                )
+                return self._extract_final_text(result)
+            except PiRuntimeError:
+                self.close()
+                raise
+            except TimeoutError as exc:
+                self.close()
+                raise PiRuntimeError("Pi RPC request timed out") from exc
+            except Exception as exc:
+                self.close()
+                raise PiRuntimeError(self._redact(f"Pi RPC failed: {exc}")) from exc
 
     def close(self) -> None:
-        process = self._process
-        self._process = None
-        self._initialized = False
-        self._cleanup_process(process)
+        with self._lock:
+            process = self._process
+            self._process = None
+            self._initialized = False
+            self._cleanup_process(process)
 
     def _start_process(self) -> Any:
         command = [str(self.settings.pi_command), "--mode", "rpc", "--no-session"]

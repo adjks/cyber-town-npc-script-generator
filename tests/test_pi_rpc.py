@@ -41,6 +41,37 @@ class FakeStdout:
         self._released.set()
 
 
+class ConcurrentReadGuardStdout:
+    def __init__(self, lines: list[str], *, guard_after_reads: int):
+        self._lines = list(lines)
+        self._guard_after_reads = guard_after_reads
+        self._read_count = 0
+        self._active_guarded_read = False
+        self._lock = threading.Lock()
+
+    def readline(self) -> str:
+        with self._lock:
+            self._read_count += 1
+            read_count = self._read_count
+            if read_count > self._guard_after_reads:
+                if self._active_guarded_read:
+                    raise RuntimeError("concurrent stdout read")
+                self._active_guarded_read = True
+        try:
+            if read_count > self._guard_after_reads:
+                time.sleep(0.05)
+            if not self._lines:
+                return ""
+            return self._lines.pop(0)
+        finally:
+            if read_count > self._guard_after_reads:
+                with self._lock:
+                    self._active_guarded_read = False
+
+    def close(self) -> None:
+        pass
+
+
 class RecordingStdin(io.StringIO):
     def __init__(self):
         super().__init__()
@@ -101,6 +132,14 @@ class FakeProcess:
         self.killed = True
         self.returncode = -9
         self.stdout.close()
+
+
+class GuardedReadProcess(FakeProcess):
+    def __init__(self, stdout_lines: list[str], *, guard_after_reads: int):
+        super().__init__([])
+        self.stdout = ConcurrentReadGuardStdout(
+            stdout_lines, guard_after_reads=guard_after_reads
+        )
 
 
 class FakeFactory:
@@ -239,6 +278,54 @@ def test_reuses_initialized_process_across_generate_calls(tmp_path: Path):
 
     requests = [json.loads(line) for line in process.stdin.getvalue().splitlines()]
     assert [request["method"] for request in requests] == ["initialize", "chat", "chat"]
+    assert len(factory.calls) == 1
+
+
+def test_shared_client_serializes_concurrent_generate_calls(tmp_path: Path):
+    process = GuardedReadProcess(
+        [
+            rpc_result(1, {"ok": True}),
+            rpc_result(2, {"final": "warmup"}),
+            rpc_result(3, {"final": "one"}),
+            rpc_result(4, {"final": "two"}),
+        ],
+        guard_after_reads=2,
+    )
+    factory = FakeFactory(process)
+    client = PiRpcClient(make_settings(tmp_path), process_factory=factory)
+
+    assert client.generate("warmup") == "warmup"
+
+    barrier = threading.Barrier(3)
+    results: dict[str, str] = {}
+    errors: list[BaseException] = []
+
+    def call_generate(name: str, prompt: str) -> None:
+        try:
+            barrier.wait(timeout=1)
+            results[name] = client.generate(prompt)
+        except BaseException as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=call_generate, args=("first", "alpha"))
+    second = threading.Thread(target=call_generate, args=("second", "beta"))
+    first.start()
+    second.start()
+    barrier.wait(timeout=1)
+    first.join(timeout=2)
+    second.join(timeout=2)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert errors == []
+    assert sorted(results.values()) == ["one", "two"]
+    requests = [json.loads(line) for line in process.stdin.getvalue().splitlines()]
+    assert [request["method"] for request in requests] == [
+        "initialize",
+        "chat",
+        "chat",
+        "chat",
+    ]
     assert len(factory.calls) == 1
 
 
