@@ -5,6 +5,7 @@ import logging
 import sys
 import threading
 import hmac
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -172,6 +173,13 @@ def create_app(service=None) -> FastAPI:
             if not signature:
                 raise ValueError("malformed token")
             token_expiry = int(token_expiry_text)
+            if not ReactionBroker.verify_world_token(
+                service_settings.reaction_stream_secret,
+                world_id,
+                token,
+                now=int(time.time()),
+            ):
+                raise ValueError("invalid issued token")
             expires_at = datetime.fromtimestamp(token_expiry, timezone.utc)
         except (ValueError, TypeError, OverflowError):
             raise HTTPException(status_code=503, detail="Reaction access is unavailable")

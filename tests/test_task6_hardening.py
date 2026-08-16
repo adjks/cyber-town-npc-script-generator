@@ -154,3 +154,18 @@ def test_reaction_access_rejects_malformed_issued_token():
     app = create_app(service)
     with TestClient(app) as client:
         assert client.post("/reaction-access/world-1", headers={"X-Reaction-Client-Key": "desktop"}).status_code == 503
+
+
+@pytest.mark.parametrize("issued", [
+    "1234.not-hex",
+    "1234." + "a" * 64 + ".extra",
+    "1234." + "a" * 63,
+    "1." + "a" * 64,
+])
+def test_reaction_access_rejects_tokens_without_valid_signature(issued):
+    settings = Settings(backend_dir=__import__("pathlib").Path.cwd() / "backend",
+                        reaction_client_api_key="desktop", reaction_stream_secret="service-secret")
+    service = SimpleNamespace(settings=settings, world_token=lambda world_id: issued, close=lambda: None)
+    app = create_app(service)
+    with TestClient(app) as client:
+        assert client.post("/reaction-access/world-1", headers={"X-Reaction-Client-Key": "desktop"}).status_code == 503
