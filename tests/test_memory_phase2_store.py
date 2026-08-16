@@ -141,3 +141,18 @@ def test_phase2_schema_creates_memory_tables(tmp_path: Path):
         "memory_atoms",
         "perspective_scenes",
     }
+
+
+def test_phase2_processing_jobs_reject_missing_observation_id(tmp_path: Path):
+    store = MemoryStore(tmp_path / "town.db", 10)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        with store._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO memory_processing_jobs
+                    (job_id, world_id, observation_id)
+                VALUES (?, ?, ?)
+                """,
+                ("job-missing-observation", "world-1", "missing-observation"),
+            )
