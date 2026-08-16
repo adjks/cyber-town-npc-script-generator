@@ -31,6 +31,10 @@ var reaction_socket_connected: bool = false
 var _connection_task_running: bool = false
 var connection_generation: int = 0
 var request_generation: int = 0
+var _recovery_task_running: bool = false
+var pending_recovery: bool = false
+var recovery_generation: int = 0
+var _reaction_batch_request_running: bool = false
 
 const TOKEN_REFRESH_MARGIN_SECONDS: float = 10.0
 const MAX_RECONNECT_DELAY_SECONDS: float = 16.0
@@ -45,6 +49,8 @@ func _ready() -> void:
 	http_health = HTTPRequest.new()
 	http_reaction_access = HTTPRequest.new()
 	http_reaction_batch = HTTPRequest.new()
+	http_reaction_access.timeout = 10.0
+	http_reaction_batch.timeout = 10.0
 	add_child(http_relationship)
 	add_child(http_health)
 	add_child(http_reaction_access)
@@ -125,11 +131,26 @@ func send_chat(npc_id: String, player_id: String, message: String) -> void:
 
 
 func start_reaction_stream(world_id: String = "") -> void:
+	var next_world := world_id if not world_id.is_empty() else Config.reaction_world_id()
+	_switch_reaction_world(next_world)
 	connection_generation += 1
-	reaction_world = world_id if not world_id.is_empty() else Config.reaction_world_id()
+	reaction_world = next_world
 	reaction_connection_requested = true
 	reconnect_at = _now_seconds()
 	_begin_reaction_connection(true)
+
+
+func _switch_reaction_world(next_world: String) -> void:
+	if not reaction_world.is_empty() and reaction_world != next_world:
+		_cancel_reaction_requests()
+		if reaction_socket != null:
+			reaction_socket.close()
+		reaction_socket = null
+		active_batches.clear()
+		delivered_reaction_ids.clear()
+		recovery_generation += 1
+		_recovery_task_running = false
+		pending_recovery = false
 
 
 func stop_reaction_stream() -> void:
@@ -140,6 +161,10 @@ func stop_reaction_stream() -> void:
 	delivered_reaction_ids.clear()
 	reaction_token = ""
 	token_expires_at = 0.0
+	recovery_generation += 1
+	pending_recovery = false
+	_recovery_task_running = false
+	_cancel_reaction_requests()
 	if reaction_socket != null:
 		reaction_socket.close()
 	reaction_socket = null
@@ -148,10 +173,22 @@ func stop_reaction_stream() -> void:
 func get_reaction_batch(batch_id: String) -> Dictionary:
 	if reaction_token.is_empty() or reaction_world.is_empty():
 		return {"ok": false, "error": "Reaction stream is not authenticated"}
-	return await _one_shot_request(
+	while _reaction_batch_request_running:
+		await get_tree().process_frame
+	_reaction_batch_request_running = true
+	var response := await _one_shot_request(
 		http_reaction_batch,
 		Config.reaction_batch_url(batch_id, reaction_world, reaction_token)
 	)
+	_reaction_batch_request_running = false
+	return response
+
+
+func _cancel_reaction_requests() -> void:
+	if http_reaction_access != null:
+		http_reaction_access.cancel_request()
+	if http_reaction_batch != null:
+		http_reaction_batch.cancel_request()
 
 
 func _begin_reaction_connection(refresh_token: bool) -> void:
@@ -228,30 +265,59 @@ func _on_reaction_socket_open() -> void:
 	# polling observes STATE_OPEN, and only on that transition.
 	reconnect_delay = 1.0
 	reconnect_at = 0.0
-	_recover_active_batches()
+	_start_recovery()
 
 
 func _handle_reaction_packet(packet: PackedByteArray) -> void:
 	var event = JSON.parse_string(packet.get_string_from_utf8())
 	if not event is Dictionary:
+		reaction_error.emit("Malformed reaction event")
 		return
-	if str(event.get("world_id", reaction_world)) != reaction_world:
+	if not event.has("world_id") or str(event.get("world_id", "")) != reaction_world:
+		reaction_error.emit("Reaction event world mismatch")
 		return
 	var event_type := str(event.get("type", ""))
 	var batch_id := str(event.get("reaction_batch_id", ""))
+	if batch_id.is_empty():
+		reaction_error.emit("Reaction event batch is missing")
+		return
 	if event_type == "reaction.batch.started":
-		var batch: Dictionary = event.get("batch", {})
+		var batch_variant = event.get("batch", null)
+		if not batch_variant is Dictionary:
+			reaction_error.emit("Malformed reaction batch")
+			return
+		var batch: Dictionary = batch_variant
+		if not _batch_identity_is_valid(batch, batch_id):
+			return
 		if not batch.is_empty():
 			active_batches[batch_id] = true
 			reaction_batch_started.emit(batch)
 	elif event_type == "reaction.batch.completed":
+		var completed_variant = event.get("batch", null)
+		if not completed_variant is Dictionary or not _batch_identity_is_valid(completed_variant, batch_id):
+			reaction_error.emit("Malformed reaction completion")
+			return
 		active_batches.erase(batch_id)
-		reaction_batch_completed.emit(event.get("batch", {}))
+		reaction_batch_completed.emit(completed_variant)
 	elif event_type == "reaction.ready" or event_type == "reaction.fallback":
-		var reaction: Dictionary = event.get("reaction", {})
-		if reaction.is_empty():
+		var reaction_variant = event.get("reaction", null)
+		if not reaction_variant is Dictionary:
+			reaction_error.emit("Malformed reaction payload")
+			return
+		var reaction: Dictionary = reaction_variant
+		if str(reaction.get("reaction_batch_id", "")) != batch_id:
+			reaction_error.emit("Reaction batch mismatch")
 			return
 		_emit_reaction_once(reaction, event_type == "reaction.fallback")
+	else:
+		reaction_error.emit("Unknown reaction event")
+
+
+func _batch_identity_is_valid(batch: Dictionary, batch_id: String) -> bool:
+	if str(batch.get("world_id", "")) != reaction_world or str(batch.get("reaction_batch_id", "")) != batch_id:
+		reaction_error.emit("Reaction batch identity mismatch")
+		return false
+	return true
 
 
 func _schedule_reconnect() -> void:
@@ -267,9 +333,19 @@ func _reaction_token_needs_refresh() -> bool:
 	return reaction_token.is_empty() or token_expires_at <= _now_seconds() + TOKEN_REFRESH_MARGIN_SECONDS
 
 
-func _recover_active_batches() -> void:
-	var recovery_generation := connection_generation
-	var recovery_world := reaction_world
+func _start_recovery() -> void:
+	if _recovery_task_running:
+		pending_recovery = true
+		return
+	_recovery_task_running = true
+	pending_recovery = false
+	recovery_generation += 1
+	_recover_active_batches(recovery_generation, reaction_world)
+
+
+func _recover_active_batches(task_generation: int, task_world: String) -> void:
+	var recovery_generation := task_generation
+	var recovery_world := task_world
 	for batch_id in active_batches.keys():
 		var response: Dictionary = await get_reaction_batch(str(batch_id))
 		if not _reaction_stream_is_current(recovery_generation, recovery_world):
@@ -279,12 +355,27 @@ func _recover_active_batches() -> void:
 			if response_status == 404 or response_status == 410:
 				active_batches.erase(batch_id)
 			continue
-		var data: Dictionary = response.get("data", {})
-		var batch: Dictionary = data.get("batch", {})
-		for reaction_variant in data.get("reactions", []):
+		var data_variant = response.get("data", null)
+		if not data_variant is Dictionary:
+			reaction_error.emit("Malformed reaction recovery response")
+			continue
+		var data: Dictionary = data_variant
+		var batch_variant = data.get("batch", null)
+		var reactions_variant = data.get("reactions", null)
+		if not batch_variant is Dictionary or not reactions_variant is Array:
+			reaction_error.emit("Malformed reaction recovery batch")
+			continue
+		var batch: Dictionary = batch_variant
+		if not _batch_identity_is_valid(batch, str(batch_id)):
+			continue
+		for reaction_variant in reactions_variant:
 			if not reaction_variant is Dictionary:
+				reaction_error.emit("Malformed recovered reaction")
 				continue
 			var recovered: Dictionary = reaction_variant
+			if str(recovered.get("reaction_batch_id", "")) != str(batch_id):
+				reaction_error.emit("Recovered reaction batch mismatch")
+				continue
 			if _reaction_is_expired(recovered):
 				continue
 			if not _reaction_stream_is_current(recovery_generation, recovery_world):
@@ -293,6 +384,11 @@ func _recover_active_batches() -> void:
 		var batch_status := str(batch.get("status", ""))
 		if batch_status == "completed" or batch_status == "failed" or _batch_is_expired(batch):
 			active_batches.erase(batch_id)
+	if recovery_generation == self.recovery_generation:
+		_recovery_task_running = false
+		if pending_recovery and _reaction_stream_is_current(recovery_generation, recovery_world):
+			pending_recovery = false
+			_start_recovery()
 
 
 func _reaction_stream_is_current(recovery_generation: int, recovery_world: String) -> bool:

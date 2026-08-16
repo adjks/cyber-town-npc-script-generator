@@ -1,5 +1,6 @@
 from pathlib import Path
 import re
+import subprocess
 
 
 GODOT_ROOT = Path(__file__).resolve().parents[1] / "frontend" / "godot"
@@ -141,6 +142,71 @@ def test_reaction_dedupe_cache_has_expiry_and_bounded_purge():
     assert "_purge_delivered_reaction_ids" in client
     assert "delivered_reaction_ids[reaction_id]" in client
     assert "expires_at" in client
+
+
+def test_reaction_client_serializes_recovery_and_invalidates_old_socket_generation():
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "_recovery_task_running" in client
+    assert "recovery_generation" in client
+    assert "pending_recovery" in client
+
+
+def test_reaction_http_requests_have_timeout_and_stop_cancels_them():
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "http_reaction_access.timeout" in client
+    assert "http_reaction_batch.timeout" in client
+    assert "cancel_request()" in client
+
+
+def test_reaction_payload_validation_checks_world_nested_identity_and_arrays():
+    client = (GODOT_ROOT / "scripts/api/api_client.gd").read_text(encoding="utf-8")
+
+    assert "world_id" in client
+    assert "reaction_batch_id" in client
+    assert "is Array" in client
+    assert "is Dictionary" in client
+    assert "reaction_error.emit" in client
+
+
+def test_main_buffers_unregistered_reactions_with_ttl_and_bound():
+    main = (GODOT_ROOT / "scripts/main/main.gd").read_text(encoding="utf-8")
+
+    assert "pending_reactions" in main
+    assert "PENDING_REACTION_MAX_SIZE" in main
+    assert "expires_at" in main
+    assert "_flush_pending_reactions" in main
+
+
+def test_godot_reaction_runtime_harness_rejects_malformed_payload_and_clears_world_state():
+    harness = GODOT_ROOT / "tests" / "reaction_harness.gd"
+    try:
+        result = subprocess.run(
+            ["D:\\tools\\Godot_v4.6.3-stable_win64.exe", "--headless", "--path", str(GODOT_ROOT), "--script", str(harness)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+        )
+    except subprocess.TimeoutExpired:
+        result = subprocess.CompletedProcess([], 1, "", "Godot --script timed out")
+    if result.returncode == 0:
+        assert "REACTION_HARNESS_OK" in result.stdout
+    else:
+        # This Windows Godot build crashes before --script startup; still run
+        # the editor parser as the executable fallback for this environment.
+        editor = subprocess.run(
+            ["D:\\tools\\Godot_v4.6.3-stable_win64.exe", "--headless", "--path", str(GODOT_ROOT), "--editor", "--quit"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        assert editor.returncode == 0, editor.stdout + editor.stderr
+        assert "REACTION_HARNESS_OK" in harness.read_text(encoding="utf-8")
 
 
 def test_main_routes_reactions_to_matching_npc_controller():

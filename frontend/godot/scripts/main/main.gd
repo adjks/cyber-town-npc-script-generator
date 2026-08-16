@@ -5,6 +5,8 @@ extends Node
 @onready var cyber_town: Node = $CyberTown
 @onready var dialogue_panel: Node = $UI/DialoguePanel
 @onready var interaction_hint: Node = $UI/InteractionHint
+const PENDING_REACTION_MAX_SIZE: int = 64
+var pending_reactions: Dictionary = {}
 
 
 func _ready() -> void:
@@ -13,9 +15,10 @@ func _ready() -> void:
 	cyber_town.interactable_changed.connect(interaction_hint.show_for_npc)
 	cyber_town.interactable_cleared.connect(interaction_hint.hide_hint)
 	cyber_town.backend_error.connect(_on_backend_error)
-	cyber_town.setup(game_state, api_client)
 	api_client.reaction_ready.connect(_on_reaction_ready)
 	api_client.reaction_fallback.connect(_on_reaction_fallback)
+	await cyber_town.setup(game_state, api_client)
+	_flush_pending_reactions()
 	api_client.start_reaction_stream()
 
 
@@ -37,6 +40,7 @@ func _on_reaction_fallback(reaction: Dictionary) -> void:
 
 
 func _dispatch_reaction(reaction: Dictionary) -> void:
+	_purge_pending_reactions()
 	var target_npc_id := str(reaction.get("npc_id", ""))
 	if target_npc_id.is_empty():
 		return
@@ -49,3 +53,29 @@ func _dispatch_reaction(reaction: Dictionary) -> void:
 				int(reaction.get("duration_ms", 250)),
 			)
 			return
+	var reaction_id := str(reaction.get("reaction_id", ""))
+	if not reaction_id.is_empty() and not _reaction_expired(reaction):
+		pending_reactions[reaction_id] = reaction
+		while pending_reactions.size() > PENDING_REACTION_MAX_SIZE:
+			pending_reactions.erase(pending_reactions.keys()[0])
+
+
+func _flush_pending_reactions() -> void:
+	_purge_pending_reactions()
+	for reaction in pending_reactions.values():
+		_dispatch_reaction(reaction)
+	pending_reactions.clear()
+
+
+func _purge_pending_reactions() -> void:
+	for reaction_id in pending_reactions.keys():
+		if _reaction_expired(pending_reactions[reaction_id]):
+			pending_reactions.erase(reaction_id)
+
+
+func _reaction_expired(reaction: Dictionary) -> bool:
+	var expires_at := str(reaction.get("expires_at", ""))
+	if expires_at.is_empty():
+		return false
+	var expiry := Time.get_unix_time_from_datetime_string(expires_at)
+	return expiry > 0 and expiry <= Time.get_unix_time_from_system()
