@@ -92,6 +92,67 @@ def test_retriever_uses_bounded_vector_search_and_records_knowledge_boundary():
     }
 
 
+def test_retriever_preserves_phase_two_payload_metadata_and_counts_record_kinds():
+    vector_store = CapturingVectorStore(
+        records=[
+            {
+                "memory_id": "atom-1",
+                "text": "Rin heard the player plans to visit the arcade.",
+                "record_kind": "atom",
+                "memory_type": "episodic",
+                "epistemic_status": "heard",
+                "source_event_id": "evt-1",
+                "source_observation_id": "obs-1",
+                "confidence": 0.75,
+                "importance": 0.6,
+                "visibility_scope": "private_memory",
+            },
+            {
+                "memory_id": "scene-1",
+                "text": "Compressed subjective summary of arcade talk.",
+                "record_kind": "perspective_scene",
+                "memory_type": "scene_summary",
+                "epistemic_status": "inferred",
+                "source_event_id": "evt-2",
+            },
+            {
+                "memory_id": "legacy-1",
+                "text": "Legacy memory.",
+                "record_kind": "legacy",
+            },
+        ]
+    )
+
+    result = retrieve_evidence(
+        message="arcade plans",
+        player_id="P1",
+        world_id="world-a",
+        npc_id="SV002",
+        public_lore=[],
+        route={"slot": "small_talk"},
+        memory_store=FakeMemoryStore(records=[]),
+        vector_store=vector_store,
+    )
+
+    assert result["evidence"]["long_memory"][0] == {
+        "memory_id": "atom-1",
+        "text": "Rin heard the player plans to visit the arcade.",
+        "record_kind": "atom",
+        "memory_type": "episodic",
+        "epistemic_status": "heard",
+        "source_event_id": "evt-1",
+        "source_observation_id": "obs-1",
+        "confidence": 0.75,
+        "importance": 0.6,
+        "visibility_scope": "private_memory",
+    }
+    assert result["audit"]["record_kind_counts"] == {
+        "atom": 1,
+        "legacy": 1,
+        "perspective_scene": 1,
+    }
+
+
 def test_retriever_audits_modern_vector_search_errors_after_scoped_call():
     vector_store = CapturingVectorStore(
         records=[], error=RuntimeError("scoped vector down")

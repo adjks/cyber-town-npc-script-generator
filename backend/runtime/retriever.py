@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable
 
 SPECIAL_GENERATIVE_SLOTS = {
@@ -112,6 +113,18 @@ def _copy_evidence_rows(rows: list) -> list:
     return copied
 
 
+def _count_record_kinds(rows: list) -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for row in rows:
+        record_kind = None
+        if isinstance(row, dict):
+            record_kind = row.get("record_kind")
+        if not isinstance(record_kind, str) or not record_kind.strip():
+            record_kind = "unknown"
+        counts[record_kind] += 1
+    return dict(sorted(counts.items()))
+
+
 def retrieve_evidence(
     message: str,
     player_id: str,
@@ -182,6 +195,7 @@ def retrieve_evidence(
             "lore_count": len(lore),
             "short_memory_count": len(short_memory),
             "long_memory_count": len(long_memory),
+            "record_kind_counts": _count_record_kinds(long_memory),
             "knowledge_boundary": {
                 "enforced": True,
                 "world_id": resolved_world_id,

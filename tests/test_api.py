@@ -33,7 +33,25 @@ class FakeService:
         return [{"npc_id": "SV001", "name": "Shane", "status": "working"}]
 
     def get_memories(self, player_id, npc_id):
-        return [{"memory_id": "m1", "player_id": player_id, "npc_id": npc_id}]
+        return [
+            {
+                "memory_id": "atom-1",
+                "player_id": player_id,
+                "npc_id": npc_id,
+                "record_kind": "atom",
+                "memory_type": "episodic",
+                "epistemic_status": "heard",
+                "source_event_id": "evt-1",
+                "source_actor_id": "player",
+                "confidence": 0.75,
+            },
+            {
+                "memory_id": "legacy-1",
+                "player_id": player_id,
+                "npc_id": npc_id,
+                "record_kind": "legacy",
+            },
+        ]
 
     def get_relationship(self, player_id, npc_id):
         return {
@@ -240,3 +258,16 @@ def test_relationship_and_memory_routes():
 
     assert memories.json()[0]["player_id"] == "P1"
     assert relationship.json()["level"] == "acquaintance"
+
+
+def test_memory_route_returns_phase_two_metadata_before_legacy_records():
+    client = TestClient(create_app(FakeService()))
+
+    memories = client.get("/npcs/SV001/memories?player_id=P1").json()
+
+    assert [memory["record_kind"] for memory in memories] == ["atom", "legacy"]
+    assert memories[0]["memory_type"] == "episodic"
+    assert memories[0]["epistemic_status"] == "heard"
+    assert memories[0]["source_event_id"] == "evt-1"
+    assert memories[0]["source_actor_id"] == "player"
+    assert memories[0]["confidence"] == 0.75

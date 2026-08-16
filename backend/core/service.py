@@ -127,7 +127,15 @@ class NPCService:
             self._atom_to_memory_record(atom)
             for atom in self.memory_store.list_active_atoms(player_id, npc_id)
         ]
-        return [*phase2_memories, *legacy_memories]
+        phase2_ids = {
+            record["memory_id"] for record in phase2_memories if record.get("memory_id")
+        }
+        unique_legacy_memories = [
+            record
+            for record in legacy_memories
+            if not record.get("memory_id") or record["memory_id"] not in phase2_ids
+        ]
+        return [*phase2_memories, *unique_legacy_memories]
 
     @staticmethod
     def _atom_to_memory_record(atom: Any) -> dict[str, Any]:
@@ -144,9 +152,21 @@ class NPCService:
             "epistemic_status": atom.epistemic_status,
             "source_event_id": atom.source_event_id,
             "source_observation_id": atom.source_observation_id,
+            "source_actor_id": atom.source_actor_id,
+            "subject_id": atom.subject_id,
+            "predicate": atom.predicate,
+            "object_id": atom.object_id,
             "confidence": atom.confidence,
             "importance": atom.importance,
+            "emotional_valence": atom.emotional_valence,
+            "emotion": atom.emotion,
             "visibility_scope": atom.visibility_scope,
+            "lifecycle_status": atom.lifecycle_status,
+            "version": atom.version,
+            "dedupe_key": atom.dedupe_key,
+            "valid_from": atom.valid_from,
+            "valid_to": atom.valid_to,
+            "updated_at": atom.updated_at,
         }
 
     def get_relationship(self, player_id: str, npc_id: str):

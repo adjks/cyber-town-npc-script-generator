@@ -151,6 +151,45 @@ def test_agent_prompt_includes_untrusted_scene_blackboard_and_knowledge_rules():
     assert "Never express heard or inferred information as personally verified fact." in system_prompt
 
 
+def test_agent_prompt_explains_phase_two_record_boundaries():
+    pi_client = FakePiClient('{"reply":"ok","emotion":"neutral"}')
+    runtime = NPCAgentRuntime(pi_client=pi_client)
+
+    runtime.reply(
+        npc={"name": "Rin"},
+        message="what do you remember?",
+        route={},
+        evidence={
+            "lore": [],
+            "short_memory": [],
+            "long_memory": [
+                {
+                    "memory_id": "scene-1",
+                    "record_kind": "perspective_scene",
+                    "memory_type": "scene_summary",
+                    "epistemic_status": "inferred",
+                    "text": "Rin thinks the arcade conversation mattered.",
+                },
+                {
+                    "memory_id": "atom-1",
+                    "record_kind": "atom",
+                    "memory_type": "episodic",
+                    "epistemic_status": "heard",
+                    "text": "The player said they would visit the arcade.",
+                },
+            ],
+        },
+        emotion_hint={},
+        relationship={},
+    )
+
+    system_prompt = pi_client.prompts[0]
+
+    assert "PerspectiveScene records are this NPC's subjective compressed summaries" in system_prompt
+    assert "Atom records with heard or inferred epistemic_status must be phrased as heard, inferred, or believed" in system_prompt
+    assert "Never express heard or inferred information as personally verified fact." in system_prompt
+
+
 def test_agent_runtime_sends_prompt_package_to_pi_client():
     pi_client = FakePiClient('{"reply":"ok","emotion":"neutral"}')
     runtime = NPCAgentRuntime(pi_client=pi_client)

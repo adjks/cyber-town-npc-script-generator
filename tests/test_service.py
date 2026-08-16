@@ -71,6 +71,10 @@ class FakeMemoryStoreWithAtoms:
                 epistemic_status="experienced",
                 source_event_id="evt-1",
                 source_observation_id="obs-1",
+                source_actor_id="player",
+                subject_id="player",
+                predicate="will_meet",
+                object_id="Shane",
                 confidence=0.8,
                 importance=0.7,
                 emotional_valence=0.1,
@@ -81,10 +85,19 @@ class FakeMemoryStoreWithAtoms:
         ]
         self.legacy_records = [
             {
+                "memory_id": "atom-1",
+                "player_id": "P1",
+                "npc_id": "SV001",
+                "text": "Duplicated legacy copy.",
+                "source": "dialogue",
+                "emotion": "neutral",
+                "created_at": "2026-08-15T00:00:00+00:00",
+            },
+            {
                 "memory_id": "legacy-1",
                 "player_id": "P1",
                 "npc_id": "SV001",
-                "text": "Legacy memory.",
+                "text": "Legacy-only memory.",
                 "source": "dialogue",
                 "emotion": "neutral",
                 "created_at": "2026-08-15T00:00:00+00:00",
@@ -261,4 +274,16 @@ def test_service_memories_prioritize_phase_two_atoms_when_enabled():
     assert memories[0]["source"] == "phase2_atom"
     assert memories[0]["record_kind"] == "atom"
     assert memories[0]["memory_type"] == "promise"
+    assert memories[0]["epistemic_status"] == "experienced"
+    assert memories[0]["source_event_id"] == "evt-1"
+    assert memories[0]["source_observation_id"] == "obs-1"
+    assert memories[0]["source_actor_id"] == "player"
+    assert memories[0]["subject_id"] == "player"
+    assert memories[0]["predicate"] == "will_meet"
+    assert memories[0]["object_id"] == "Shane"
+    assert memories[0]["confidence"] == 0.8
+    assert memories[0]["importance"] == 0.7
+    assert memories[0]["emotional_valence"] == 0.1
+    assert memories[0]["visibility_scope"] == "private_memory"
+    assert memories[0]["lifecycle_status"] == "active"
     assert memories[1]["record_kind"] == "legacy"

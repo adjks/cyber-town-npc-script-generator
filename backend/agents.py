@@ -90,6 +90,8 @@ class NPCAgentRuntime:
                 "Rules:",
                 "- Ground factual claims in public lore or retrieved memory.",
                 "- Use only information from this NPC's retrieved evidence or Scene Blackboard.",
+                "- PerspectiveScene records are this NPC's subjective compressed summaries, not objective world facts.",
+                "- Atom records with heard or inferred epistemic_status must be phrased as heard, inferred, or believed, not personally verified.",
                 "- Never express heard or inferred information as personally verified fact.",
                 "- If the evidence is incomplete, avoid inventing unsupported facts.",
                 "- Respond in 1-3 sentences.",
