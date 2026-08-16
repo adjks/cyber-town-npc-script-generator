@@ -27,6 +27,24 @@ def _env_bool_or_default(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _resolve_pi_agent_dir(backend_dir: Path, value: Optional[Path | str]) -> Path:
+    default_dir = backend_dir / "pi_agent"
+    candidate = Path(value) if value else default_dir
+    if not candidate.is_absolute():
+        candidate = backend_dir / candidate
+
+    resolved_default = default_dir.resolve()
+    resolved_candidate = candidate.resolve()
+    if (
+        resolved_candidate != resolved_default
+        and resolved_default not in resolved_candidate.parents
+    ):
+        raise ValueError(
+            f"PI_AGENT_DIR must resolve inside {resolved_default}, got {resolved_candidate}"
+        )
+    return candidate
+
+
 @dataclass
 class Settings:
     backend_dir: Path = field(default_factory=_default_backend_dir)
@@ -83,12 +101,13 @@ class Settings:
         if self.pi_api_key is None:
             self.pi_api_key = _env_or_default("PI_API_KEY", "local")
         if self.pi_agent_dir is None:
-            pi_agent_dir = os.getenv("PI_AGENT_DIR")
-            self.pi_agent_dir = (
-                Path(pi_agent_dir) if pi_agent_dir else self.backend_dir / "pi_agent"
+            self.pi_agent_dir = _resolve_pi_agent_dir(
+                self.backend_dir, os.getenv("PI_AGENT_DIR")
             )
         else:
-            self.pi_agent_dir = Path(self.pi_agent_dir)
+            self.pi_agent_dir = _resolve_pi_agent_dir(
+                self.backend_dir, self.pi_agent_dir
+            )
 
     @property
     def data_path(self) -> Path:

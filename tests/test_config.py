@@ -57,14 +57,12 @@ def test_settings_defaults_to_local_pi_agent(tmp_path: Path):
 
 
 def test_settings_reads_pi_env_overrides(monkeypatch, tmp_path: Path):
-    custom_agent_dir = tmp_path / "custom-pi-agent"
     monkeypatch.setenv("PI_ENABLED", "false")
     monkeypatch.setenv("PI_COMMAND", "custom-pi")
     monkeypatch.setenv("PI_TIMEOUT_SECONDS", "45")
     monkeypatch.setenv("PI_MODEL", "custom-model")
     monkeypatch.setenv("PI_BASE_URL", "http://127.0.0.1:9999/v1")
     monkeypatch.setenv("PI_API_KEY", "custom-key")
-    monkeypatch.setenv("PI_AGENT_DIR", str(custom_agent_dir))
 
     settings = Settings(backend_dir=tmp_path)
 
@@ -74,7 +72,21 @@ def test_settings_reads_pi_env_overrides(monkeypatch, tmp_path: Path):
     assert settings.pi_model == "custom-model"
     assert settings.pi_base_url == "http://127.0.0.1:9999/v1"
     assert settings.pi_api_key == "custom-key"
-    assert settings.pi_agent_dir == custom_agent_dir
+    assert settings.pi_agent_dir == tmp_path / "pi_agent"
+
+
+def test_settings_rejects_pi_agent_dir_outside_local_project(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("PI_AGENT_DIR", str(tmp_path.parent / "external-pi-agent"))
+
+    with pytest.raises(ValueError, match="PI_AGENT_DIR"):
+        Settings(backend_dir=tmp_path)
+
+
+def test_settings_rejects_pi_agent_dir_that_escapes_backend(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("PI_AGENT_DIR", "../external-pi-agent")
+
+    with pytest.raises(ValueError, match="PI_AGENT_DIR"):
+        Settings(backend_dir=tmp_path)
 
 
 def test_settings_defaults_keep_storage_inside_backend(tmp_path: Path):

@@ -24,6 +24,22 @@ def test_pi_agent_dependency_uses_exact_version_and_lockfile():
     )
 
 
+def test_registry_lockfile_packages_include_integrity():
+    package_lock = json.loads((PI_AGENT_DIR / "package-lock.json").read_text())
+    missing_integrity = []
+
+    for path, package in package_lock["packages"].items():
+        resolved = package.get("resolved", "")
+        is_registry_package = resolved.startswith("http://") or resolved.startswith(
+            "https://"
+        )
+        is_local_package = package.get("link") or resolved.startswith("file:")
+        if is_registry_package and not is_local_package and not package.get("integrity"):
+            missing_integrity.append(path)
+
+    assert missing_integrity == []
+
+
 def test_langchain_runtime_dependencies_remain_until_task_three():
     requirements = (ROOT_DIR / "backend" / "requirements.txt").read_text().splitlines()
 
