@@ -209,6 +209,22 @@ def test_record_observation_enqueues_scoped_job(tmp_path: Path):
     assert observation.perceived_content == "The player said they saw a drone."
     assert observation.emotion == {"curiosity": 0.4}
     assert job.world_id == "world-a"
+    assert job.observation_id == observation.observation_id
+    assert job.status == "pending"
+    assert job.attempt_count == 0
+    assert store.get_observation("world-a", "SV001", observation.observation_id) == observation
+    assert store.get_observation("world-a", "SV002", observation.observation_id) is None
+    assert store.get_observation("world-b", "SV001", observation.observation_id) is None
+
+    with sqlite3.connect(store.sqlite_path) as connection:
+        row = connection.execute(
+            "SELECT content_json, participants_json, raw_message_ids_json FROM world_events WHERE event_id = ?",
+            (event.event_id,),
+        ).fetchone()
+    assert row is not None
+    assert json.loads(row[0]) == {"player_message": "I saw a drone."}
+    assert json.loads(row[1]) == ["player-a", "SV001"]
+    assert json.loads(row[2]) == ["msg-1"]
 
 
 def test_record_observation_persists_direct_observers_and_round_trips(tmp_path: Path):
@@ -220,6 +236,15 @@ def test_record_observation_persists_direct_observers_and_round_trips(tmp_path: 
     loaded = store.get_world_event("world-a", event.event_id)
     assert event.observers == ["npc-a", "npc-b"]
     assert loaded is not None and loaded.observers == ["npc-a", "npc-b"]
+
+
+def test_record_observation_defaults_observers_to_observer_npc(tmp_path: Path):
+    store = MemoryStore(tmp_path / "memory.db", short_limit=5)
+    event, _, _ = store.record_observation(
+        world_id="world-a", npc_id="npc-a", event_type="noise",
+        acquisition_mode="observed", perceived_content="boom",
+    )
+    assert event.observers == ["npc-a"]
 
 
 def test_legacy_world_events_table_gets_observers_column(tmp_path: Path):
@@ -238,32 +263,6 @@ def test_legacy_world_events_table_gets_observers_column(tmp_path: Path):
     columns = {row[1] for row in sqlite3.connect(db).execute("PRAGMA table_info(world_events)")}
     assert "observers_json" in columns
     assert store.get_world_event("w", "e").observers == []
-    assert job.observation_id == observation.observation_id
-    assert job.status == "pending"
-    assert job.attempt_count == 0
-    assert (
-        store.get_observation("world-a", "SV001", observation.observation_id)
-        == observation
-    )
-    assert store.get_observation("world-a", "SV002", observation.observation_id) is None
-    assert store.get_observation("world-b", "SV001", observation.observation_id) is None
-
-    with sqlite3.connect(store.sqlite_path) as connection:
-        row = connection.execute(
-            """
-            SELECT content_json, participants_json, raw_message_ids_json
-            FROM world_events
-            WHERE event_id = ?
-            """,
-            (event.event_id,),
-        ).fetchone()
-
-    assert row is not None
-    assert json.loads(row[0]) == {"player_message": "I saw a drone."}
-    assert json.loads(row[1]) == ["player-a", "SV001"]
-    assert json.loads(row[2]) == ["msg-1"]
-
-
 def test_record_observation_stores_job_times_as_utc_iso_strings(tmp_path: Path):
     store = MemoryStore(tmp_path / "town.db", short_limit=10)
 
