@@ -422,6 +422,44 @@ def test_processor_compensates_unindexed_closed_scenes_before_claiming_job(
     assert indexed_scene_ids == closed_scene_ids
 
 
+def test_processor_does_not_retry_unprocessed_job_when_scene_compensation_fails(
+    tmp_path: Path,
+):
+    store = MemoryStore(tmp_path / "town.db", short_limit=10)
+    jobs = []
+    for index in range(11):
+        _, _, job = store.record_observation(
+            world_id="world-a",
+            npc_id="SV001",
+            event_type="dialogue_turn",
+            location_id="kiosk",
+            acquisition_mode="heard",
+            perceived_content=f"Mira logged bridge closure detail number {index}.",
+        )
+        jobs.append(job)
+
+    class PersistentlyFailingSceneVectorStore:
+        def upsert_phase2_record(self, **kwargs):
+            if kwargs["record_kind"] == "perspective_scene":
+                raise RuntimeError("scene vector still down")
+
+    processor = MemoryProcessor(
+        store,
+        PersistentlyFailingSceneVectorStore(),
+        RuleBasedMemoryCurator(),
+    )
+
+    assert processor.drain_pending_jobs(max_jobs=10, now="2099-01-01T00:00:00Z") == 10
+    assert store.list_closed_scenes("world-a", "SV001")
+
+    assert processor.drain_pending_jobs(max_jobs=1, now="2099-01-01T00:01:00Z") == 0
+
+    eleventh = store.get_job(jobs[10].job_id)
+    assert eleventh.status == "pending"
+    assert eleventh.attempt_count == 0
+    assert eleventh.last_error is None
+
+
 def test_processor_retries_job_when_vector_indexing_fails(tmp_path: Path):
     store = MemoryStore(tmp_path / "town.db", short_limit=10)
     _, _, job = store.record_observation(

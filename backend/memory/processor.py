@@ -42,14 +42,16 @@ class MemoryProcessor:
     ) -> int:
         processed = 0
         claim_time = now or self._utc_now()
-        self._index_unindexed_closed_scenes(indexed_at=claim_time)
         for _ in range(max_jobs):
+            try:
+                self._index_unindexed_closed_scenes(indexed_at=claim_time)
+            except Exception:
+                return processed
             job = self.memory_store.claim_next_job(claim_time)
             if job is None:
                 break
             processed += 1
             try:
-                self._index_unindexed_closed_scenes(indexed_at=claim_time)
                 self._process_job(job, now=claim_time)
             except Exception as exc:
                 retry_at = self._retry_time(job, claim_time)
