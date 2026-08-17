@@ -24,7 +24,7 @@
 **Files:**
 - Modify: `README.md`
 
-- [ ] **Step 1: 建立展示型首屏**
+- [x] **Step 1: 建立展示型首屏**
 
 将标题后的介绍改为一句话定位，并在首屏增加以下内容：
 
@@ -36,7 +36,7 @@ Cyber Town 让 NPC 不只会聊天，还能在严格的角色认知边界内记�
 
 首屏能力卡片必须覆盖：本地优先、分层记忆、并行 Reaction、Godot 实时反馈，以及 `274 passed` 的验证基线。
 
-- [ ] **Step 2: 添加主链路 Mermaid 架构图**
+- [x] **Step 2: 添加主链路 Mermaid 架构图**
 
 图中必须准确表达：
 
@@ -53,7 +53,7 @@ flowchart LR
 
 图下注明池槽是可复用的常驻本地 Pi 子进程，不宣称一个 NPC 永久独占一个进程。
 
-- [ ] **Step 3: 重写工程亮点**
+- [x] **Step 3: 重写工程亮点**
 
 用简洁表格说明以下六个维度：
 
@@ -66,7 +66,7 @@ flowchart LR
 | 前端 | world token、WebSocket 重连、batch 恢复、去重和短时视觉反馈 |
 | 质量 | 完整测试集 274 项通过，另有 Godot headless runtime harness |
 
-- [ ] **Step 4: 明确能力边界**
+- [x] **Step 4: 明确能力边界**
 
 增加醒目的“当前边界”段落，明确 Reaction 只展示短时动作、表情与气泡；不修改位置、关系、剧情、世界事件或长期记忆。说明持久剧情状态和 K8s 调度属于后续演进方向。
 
@@ -77,11 +77,11 @@ flowchart LR
 - Reference: `backend/config.py`
 - Reference: `backend/pi_agent/models.json.example`
 
-- [ ] **Step 1: 保留最短可运行路径**
+- [x] **Step 1: 保留最短可运行路径**
 
 按以下顺序组织命令：克隆与虚拟环境、安装 Python 依赖、在 `backend/pi_agent` 执行 `npm ci --ignore-scripts`、复制 `models.json.example`、创建 `backend/.env`、启动 Uvicorn、打开 Godot 项目。
 
-- [ ] **Step 2: 补齐 `.env` 示例**
+- [x] **Step 2: 补齐 `.env` 示例**
 
 示例必须包含：
 
@@ -108,7 +108,7 @@ MEMORY_WORKER_MAX_JOBS=4
 
 说明 `PI_BASE_URL` 必须是 loopback，本地 `models.json`、密钥和 `.env` 不应提交。
 
-- [ ] **Step 3: 简化 Reaction 接口说明**
+- [x] **Step 3: 简化 Reaction 接口说明**
 
 保留三类入口及用途：
 
@@ -126,7 +126,7 @@ GET  /reaction-batches/{batch_id}?world_id=...&token=...
 **Files:**
 - Modify: `README.md`
 
-- [ ] **Step 1: 整理文档导航**
+- [x] **Step 1: 整理文档导航**
 
 按主题链接以下现有文档：
 
@@ -138,11 +138,11 @@ Memory Phase 2 设计与计划
 README 展示版设计
 ```
 
-- [ ] **Step 2: 更新路线图**
+- [x] **Step 2: 更新路线图**
 
 路线图只保留尚未实现的能力：持久剧情状态、Disclosure Policy、NPC-to-NPC 自主交互、跨世界生产部署、可选 K8s worker 调度。不得把已完成的 World Event、Observation 或并行 Reaction 列为未来事项。
 
-- [ ] **Step 3: 运行静态检查**
+- [x] **Step 3: 运行静态检查**
 
 Run:
 
@@ -153,7 +153,7 @@ rg -n "TBD|TODO|待定|LangChain 调用|每个 NPC.*独占" README.md
 
 Expected: `git diff --check` 无输出；占位符和错误架构描述无匹配。
 
-- [ ] **Step 4: 验证 README 中的本地链接**
+- [x] **Step 4: 验证 README 中的本地链接**
 
 Run:
 
@@ -169,7 +169,7 @@ if ($missing) { $missing; exit 1 }
 
 Expected: exit code 0，无缺失路径。
 
-- [ ] **Step 5: 运行完整测试和 Godot harness**
+- [x] **Step 5: 运行完整测试和 Godot harness**
 
 Run:
 
@@ -180,7 +180,7 @@ D:\tools\Godot_v4.6.3-stable_win64.exe --headless --path frontend/godot --script
 
 Expected: pytest 输出 `274 passed`；Godot 输出 `REACTION_HARNESS_OK` 且退出码为 0。
 
-- [ ] **Step 6: 提交 README 重构**
+- [x] **Step 6: 提交 README 重构**
 
 ```powershell
 git add README.md docs/superpowers/plans/2026-08-17-readme-showcase.md
